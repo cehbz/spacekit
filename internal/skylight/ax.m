@@ -109,6 +109,41 @@ int sk_window_ax_frame(int pid, uint32_t wid, double *x, double *y, double *w, d
 	return rc;
 }
 
+// Copy the role and subrole Accessibility reports for the window with the
+// given CGWindowID into role and subrole (n bytes each, "" when unset).
+// Returns 0 on success, 1 if AX is not permitted or the app has no AX
+// windows, 2 if the window is not in its app's AX list.
+int sk_window_ax_role(int pid, uint32_t wid, char *role, char *subrole, int n) {
+	role[0] = subrole[0] = 0;
+	AXUIElementRef app = AXUIElementCreateApplication(pid);
+	CFArrayRef windows = NULL;
+	if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, (CFTypeRef *)&windows) != kAXErrorSuccess || !windows) {
+		CFRelease(app);
+		return 1;
+	}
+	int rc = 2;
+	for (CFIndex i = 0; i < CFArrayGetCount(windows); i++) {
+		AXUIElementRef win = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
+		CGWindowID got = 0;
+		if (_AXUIElementGetWindow(win, &got) != kAXErrorSuccess || got != wid) continue;
+		CFTypeRef v = NULL;
+		if (AXUIElementCopyAttributeValue(win, kAXRoleAttribute, &v) == kAXErrorSuccess && v) {
+			if (CFGetTypeID(v) == CFStringGetTypeID()) CFStringGetCString((CFStringRef)v, role, n, kCFStringEncodingUTF8);
+			CFRelease(v);
+		}
+		v = NULL;
+		if (AXUIElementCopyAttributeValue(win, kAXSubroleAttribute, &v) == kAXErrorSuccess && v) {
+			if (CFGetTypeID(v) == CFStringGetTypeID()) CFStringGetCString((CFStringRef)v, subrole, n, kCFStringEncodingUTF8);
+			CFRelease(v);
+		}
+		rc = 0;
+		break;
+	}
+	CFRelease(windows);
+	CFRelease(app);
+	return rc;
+}
+
 // Set or clear AXFullScreen on the window with the given CGWindowID. Returns 0 on
 // success, 1 if AX is not permitted or the app has no AX windows, 2 if the
 // window is not in its app's AX list (Chrome lists only windows on a shown

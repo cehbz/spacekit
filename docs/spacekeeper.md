@@ -6,7 +6,7 @@ Keeps each window on its space and at its frame, and puts it back after a reboot
 go build -o spacekeeper ./cmd/spacekeeper
 
 spacekeeper watch [-interval 1m]  run resident (the launchd agent): keep the arrangement and put windows back
-spacekeeper inspect             each window with its space, the window server's frame, and the frame its app reports via Accessibility
+spacekeeper inspect             each window with its space, the window server's frame, and the frame, role and subrole its app reports via Accessibility
 spacekeeper inspect [-record] [-last N] W
                                 one window's record, bindings, and its decisions interleaved with the window-server events behind them;
                                 W is a window id or text in an open window's app name or title (-record: a record id)
