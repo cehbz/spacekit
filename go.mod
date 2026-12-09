@@ -3,6 +3,7 @@ module github.com/cehbz/spacekit
 go 1.26.0
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	golang.org/x/sys v0.48.0
 	howett.net/plist v1.0.1
 	modernc.org/sqlite v1.60.1

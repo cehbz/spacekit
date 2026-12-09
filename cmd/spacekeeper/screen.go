@@ -44,7 +44,8 @@ type screen struct {
 	set                      watched
 	pending                  map[uint32]*layout.LiveWindow // last validation's differences: the window as read, nil when gone
 	pendingSpace             map[uint32]uint64
-	pendingGone              map[uint32]bool // listed windows the last validation's read did not list
+	pendingGone              map[uint32]bool   // listed windows the last validation's read did not list
+	lastTitle                map[uint32]string // each window's title at its latest read
 	sendFailing, overflowing bool
 }
 
@@ -105,13 +106,15 @@ func (s *screen) handle(e event.Event) {
 // window for up to 200 ms after an attach, so a held window it omits keeps
 // its listing and takes the read's space and frame; one Current does not hold
 // is not placed and leaves all. A held window read on no known space is in
-// transit. A window that is not placeable is removed.
+// transit. A window that is not placeable is removed. A read the window list
+// answered is a read of the window's title.
 func (s *screen) readOne(wid uint32) {
 	var w layout.LiveWindow
 	var spaces []uint64
 	var err error
 	s.onMain(func() { w, spaces, err = s.r.window(wid) })
 	held, isHeld := s.pic.window(wid)
+	titleRead := err == nil
 	switch {
 	case errors.Is(err, skylight.ErrNotListed) && isHeld:
 		if w.ID == wid { // the bounds read
@@ -147,6 +150,9 @@ func (s *screen) readOne(wid uint32) {
 	default:
 		s.remove(wid, true)
 		return
+	}
+	if titleRead {
+		s.readTitle(wid, w.Title)
 	}
 	replaced := false
 	for i := range s.pic.windows {
@@ -206,6 +212,8 @@ func (s *screen) remove(wid uint32, listed bool) {
 	delete(s.pic.winSpace, wid)
 	delete(s.pic.fsWindow, wid)
 	delete(s.pic.fsSpaceOf, wid)
+	delete(s.pic.settled, wid)
+	delete(s.lastTitle, wid)
 	for i := range s.pic.windows {
 		if s.pic.windows[i].ID == wid {
 			s.pic.windows = append(s.pic.windows[:i], s.pic.windows[i+1:]...)
@@ -271,6 +279,8 @@ func (s *screen) seed() {
 		return
 	}
 	s.pic = fresh
+	s.pic.settled = map[uint32]string{}
+	s.lastTitle = map[uint32]string{}
 	s.request()
 	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
 }
@@ -284,6 +294,7 @@ func (s *screen) seed() {
 // overview shows thumbnails, compares nothing and leaves the previous
 // validation's differences standing, so consecutive validations span it.
 // A window read on a space Current does not know waits for the space event.
+// A compared read is a read of the title of every window Current holds.
 func (s *screen) validate(cause string) {
 	var fresh *snapshot
 	var err error
@@ -332,7 +343,38 @@ func (s *screen) validate(cause string) {
 		}
 		delete(s.pending, d.window)
 	}
+	s.readTitles(fresh)
 	s.unlist(cause, fresh)
+}
+
+// readTitle takes a read of a window's title: the title settles once two
+// consecutive reads agree on it, and a read that disagrees leaves the
+// settled one. It reports whether the settled title changed.
+func (s *screen) readTitle(wid uint32, title string) bool {
+	prev, read := s.lastTitle[wid]
+	s.lastTitle[wid] = title
+	if !read || prev != title || title == "" || s.pic.settled[wid] == title {
+		return false
+	}
+	s.pic.settled[wid] = title
+	return true
+}
+
+// readTitles takes fresh, a full read, as a read of the title of every
+// window Current holds: Current takes the title as read, and is published
+// when a title changed or settled.
+func (s *screen) readTitles(fresh *snapshot) {
+	changed := false
+	for i := range s.pic.windows {
+		w := &s.pic.windows[i]
+		if f, ok := fresh.window(w.ID); ok {
+			changed = s.readTitle(w.ID, f.Title) || w.Title != f.Title || changed
+			w.Title = f.Title
+		}
+	}
+	if changed {
+		s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
+	}
 }
 
 // knownSpace reports whether Current knows the space fresh read the window

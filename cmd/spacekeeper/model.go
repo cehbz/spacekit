@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -42,6 +43,16 @@ type model struct {
 	putEnded       time.Time
 	putGrace       time.Duration // after a put ends, its windows' changes are the put's
 	started        bool
+	logins         map[int64]*loginState // what this process knows of each login session
+}
+
+// loginState is what the model knows of a login session: when its first
+// decide ran, zero when another run of the agent took it, and whether that
+// decide has yet to complete, so that a retry after a failure is still the
+// login's first.
+type loginState struct {
+	first   time.Time
+	pending bool
 }
 
 // pendingDecide is what holds deferred, per window so that each keeps its own
@@ -56,6 +67,7 @@ type pendingDecide struct {
 // newModel subscribes at once.
 func newModel(b *bus.Bus, st *store.Store, cfg config) *model {
 	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, putGrace: putGrace,
+		logins: map[int64]*loginState{},
 		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, PutEnded{}, Tick{},
 			event.SessionLocked{}, event.SessionUnlocked{}, event.ScreensSlept{}, event.ScreensWoke{},
 			event.SystemSleeping{}, event.SystemWoke{}, event.PoweringOff{})}
@@ -137,7 +149,8 @@ func (m *model) handle(e event.Event) {
 
 // decideMarked decides, as the system's, the windows in Current that are
 // marked dirty with no put tried (owe, undo): the explicit instruction to put
-// them back. Nothing marked, nothing decided. A held model skips the tick:
+// them back. Nothing marked, nothing decided; an unmanaged app's marked
+// window is left alone, as every decide leaves it. A held model skips the tick:
 // Current may show a display set mid-change, and the decide that ends the
 // hold puts marked windows anyway.
 func (m *model) decideMarked() {
@@ -154,11 +167,24 @@ func (m *model) decideMarked() {
 		log.Printf("decide (tick) failed: %v", err)
 		return
 	}
-	var ids []uint32
+	isMarked := make(map[uint32]bool, len(marked))
 	for _, id := range marked {
-		if _, ok := m.pic.window(id); ok {
-			ids = append(ids, id)
+		isMarked[id] = true
+	}
+	var seen []arrangement.Seen
+	for _, s := range seenWindows(m.pic) {
+		if isMarked[s.Binding] {
+			seen = append(seen, s)
 		}
+	}
+	managed, err := m.managedOnly(seen)
+	if err != nil {
+		log.Printf("decide (tick) failed: %v", err)
+		return
+	}
+	var ids []uint32
+	for _, s := range managed {
+		ids = append(ids, s.Binding)
 	}
 	if len(ids) > 0 {
 		m.decide("tick", ids, true, nil)
@@ -216,6 +242,17 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 		m.pending = pendingDecide{} // a full decide covers any deferred cause
 	}
 	all := seenWindows(m.pic)
+	session, now := m.session(), m.now()
+	fail := func(err error) { log.Printf("decide (%s) failed: %v", cause, err) }
+	login, err := m.recordLogin(session, now, all)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if all, err = m.managedOnly(all); err != nil {
+		fail(err)
+		return
+	}
 	seen := all
 	if only != nil {
 		want := make(map[uint32]bool, len(only))
@@ -229,8 +266,6 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 			}
 		}
 	}
-	session, now := m.session(), m.now()
-	fail := func(err error) { log.Printf("decide (%s) failed: %v", cause, err) }
 	arr, err := m.st.Arrangement(displaySet(m.pic.spaces))
 	if err != nil {
 		fail(err)
@@ -247,7 +282,7 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 	}
 	// Binding weighs every unclaimed window, so a rival outside a narrowed
 	// decide still makes the evidence ambiguous.
-	recorded, bound, err := m.rebind(arr, session, now, cause, recorded, all)
+	recorded, bound, err := m.rebind(arr, session, now, cause, login, recorded, all)
 	if err != nil {
 		fail(err)
 		return
@@ -282,11 +317,16 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 			puts = append(puts, *d)
 		}
 	}
-	if err := m.st.Apply(arr, session, now, cause, ds); err != nil {
+	// A title reaches the store only settled; binding and the published
+	// decisions keep the title as read.
+	if err := m.st.Apply(arr, session, now, cause, m.settledDecisions(ds)); err != nil {
 		fail(err)
 		return
 	}
-	if err := m.st.RefreshTitles(session, seen); err != nil {
+	m.logins[session.Unix()].pending = false
+	// Every window's settled title, not only the decided ones': a title
+	// settled by a validation read has no event of its own to decide it.
+	if err := m.st.RefreshTitles(session, m.settledSeen(all)); err != nil {
 		log.Printf("decide (%s): titles: %v", cause, err)
 	}
 	if len(ds) > 0 {
@@ -324,11 +364,11 @@ func (m *model) orderable(d arrangement.Decision, resolved map[string]uint64) bo
 }
 
 // rebind binds every seen window no record of this login session claims to the
-// record it recreates, if the evidence is unambiguous. It returns the records
-// and the bindings it made; the caller treats those windows' changes as the
-// system's. A record is a candidate once its id is absent from the whole
-// window list.
-func (m *model) rebind(arr int64, session, now time.Time, cause string, recorded []arrangement.Recorded, seen []arrangement.Seen) ([]arrangement.Recorded, map[uint32]bool, error) {
+// record it recreates, if the evidence is unambiguous. login says this is the
+// login's first decide. It returns the records and the bindings it made; the
+// caller treats those windows' changes as the system's. A record is a
+// candidate once its id is absent from the whole window list.
+func (m *model) rebind(arr int64, session, now time.Time, cause string, login bool, recorded []arrangement.Recorded, seen []arrangement.Seen) ([]arrangement.Recorded, map[uint32]bool, error) {
 	claimed := make(map[uint32]bool, len(recorded))
 	for _, r := range recorded {
 		claimed[r.Binding] = true
@@ -350,7 +390,7 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, recorded
 	for _, l := range m.pic.all {
 		live[l.ID] = true
 	}
-	pairs := arrangement.Bind(fresh, stored, session.Unix(), cause == "startup", live, arrangement.DefaultParams())
+	pairs := arrangement.Bind(fresh, stored, session.Unix(), login, live, arrangement.DefaultParams())
 	if len(pairs) == 0 {
 		return recorded, nil, nil
 	}
@@ -358,7 +398,7 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, recorded
 	var names []string
 	for _, s := range fresh {
 		if win, ok := pairs[s.Binding]; ok {
-			bs = append(bs, store.Bound{Window: win, Seen: s})
+			bs = append(bs, store.Bound{Window: win, Seen: m.settledTitle(s)})
 			t := s.Title
 			if len(t) > 24 {
 				t = t[:24]
@@ -376,4 +416,93 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, recorded
 	}
 	rs, err := m.st.Recorded(arr, session)
 	return rs, bound, err
+}
+
+// recordLogin records the apps present at the login session: those with a
+// window seen by a decide within store.PresentWithin of the login's first
+// decide (DESIGN.md, App). It reports whether this decide is that first
+// decide. An agent restart within a login finds what the first run recorded,
+// so it is not a login, and records nothing for it, not knowing when the
+// login's first decide ran. A store error leaves the login undetermined, for
+// the next decide to try again, and the login's first decide stays pending
+// until a decide of the login completes.
+func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (bool, error) {
+	l, known := m.logins[session.Unix()]
+	if !known {
+		isFirst, err := m.st.FirstDecideOfLogin(session)
+		if err != nil {
+			return false, fmt.Errorf("login: %w", err)
+		}
+		l = &loginState{}
+		if isFirst {
+			l.first, l.pending = now, true
+		}
+	}
+	if !l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin {
+		var apps []store.App
+		present := map[store.App]bool{}
+		for _, s := range all {
+			a := store.App{Bundle: s.Bundle, Name: s.App}
+			if !present[a] {
+				present[a] = true
+				apps = append(apps, a)
+			}
+		}
+		if err := m.st.RecordLogin(session, apps); err != nil {
+			return false, fmt.Errorf("login: %w", err)
+		}
+	}
+	if !known {
+		m.logins[session.Unix()] = l
+	}
+	return l.pending, nil
+}
+
+// managedOnly drops the windows of unmanaged apps: listed in the config
+// file, or present at fewer than two logins.
+func (m *model) managedOnly(ws []arrangement.Seen) ([]arrangement.Seen, error) {
+	known := map[store.App]bool{}
+	var out []arrangement.Seen
+	for _, s := range ws {
+		a := store.App{Bundle: s.Bundle, Name: s.App}
+		ok, seen := known[a]
+		if !seen {
+			managed, err := m.st.Managed(a)
+			if err != nil {
+				return nil, fmt.Errorf("managed %s: %w", a.Name, err)
+			}
+			ok = managed && !m.cfg.listed(a.Bundle, a.Name)
+			known[a] = ok
+		}
+		if ok {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// settledTitle is s with its settled title in Current, empty while none is:
+// the title a record may keep.
+func (m *model) settledTitle(s arrangement.Seen) arrangement.Seen {
+	s.Title = m.pic.settledTitle(s.Binding)
+	return s
+}
+
+// settledSeen is seen with settled titles.
+func (m *model) settledSeen(seen []arrangement.Seen) []arrangement.Seen {
+	out := make([]arrangement.Seen, len(seen))
+	for i, s := range seen {
+		out[i] = m.settledTitle(s)
+	}
+	return out
+}
+
+// settledDecisions is ds with settled titles.
+func (m *model) settledDecisions(ds []arrangement.Decision) []arrangement.Decision {
+	out := make([]arrangement.Decision, len(ds))
+	for i, d := range ds {
+		d.Seen = m.settledTitle(d.Seen)
+		out[i] = d
+	}
+	return out
 }

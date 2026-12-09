@@ -522,6 +522,18 @@ func (s *Store) RecordLogin(session time.Time, apps []App) error {
 	return tx.Commit()
 }
 
+// PresentWithin is how long after a login's first decide a window still
+// makes its app present at the login (DESIGN.md, App).
+const PresentWithin = 5 * time.Minute
+
+// FirstDecideOfLogin reports whether nothing has been recorded for a login
+// session yet: no app's login and no binding.
+func (s *Store) FirstDecideOfLogin(session time.Time) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM app_login WHERE session = ?1) + (SELECT COUNT(*) FROM binding WHERE session = ?1)`, session.Unix()).Scan(&n)
+	return n == 0, err
+}
+
 // Managed reports whether an app has had windows at two or more logins. The
 // config file's unmanaged list is the agent's to apply.
 func (s *Store) Managed(a App) (bool, error) {

@@ -172,7 +172,8 @@ type snapshot struct {
 	// in Mission Control order: the order Ctrl+Arrow steps through.
 	order map[string][]uint64
 	// settled maps a window to its settled title: the latest non-empty title
-	// two consecutive reads of it agreed on. Stub: the screen sets none.
+	// two consecutive reads of it agreed on, a read being the read after one
+	// of its events or validation's full read (the screen's readTitle).
 	settled map[uint32]string
 }
 
