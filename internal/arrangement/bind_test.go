@@ -511,7 +511,6 @@ func TestBindLiveRecordIsNotACandidate(t *testing.T) {
 // beside a second fresh window that binds on its title to a record that
 // missed a login, whose title two older records also hold.
 func TestBindPairingThatBeatsANewWindowByExactlyTheMarginBindsBesideASecondFreshWindow(t *testing.T) {
-	pending(t)
 	p := DefaultParams()
 	if p.Recency[0]-p.NewLogin != p.Margin {
 		t.Fatalf("fixture: recency %v against new-window %v is not the margin %v", p.Recency[0], p.NewLogin, p.Margin)

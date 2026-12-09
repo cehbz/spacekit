@@ -844,14 +844,14 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 	}
 	defer tx.Rollback()
 	ms, sec := cutoff.UnixMilli(), cutoff.Unix()
-	gone := `SELECT id FROM (
+	gone := `SELECT r.id FROM (
 		SELECT w.id, w.first_seen,
 		       (SELECT MAX(session) FROM binding b WHERE b.window_id = w.id) AS last,
 		       ROW_NUMBER() OVER (PARTITION BY w.app_id
 		         ORDER BY (SELECT MAX(session) FROM binding b WHERE b.window_id = w.id) DESC, w.id DESC) AS rank
-		FROM window w)
-		WHERE first_seen < ?1 AND COALESCE(last, 0) < ?3 AND rank > ?4
-		  AND NOT EXISTS (SELECT 1 FROM binding b WHERE b.window_id = id AND b.session = ?2)`
+		FROM window w) r
+		WHERE r.first_seen < ?1 AND COALESCE(r.last, 0) < ?3 AND r.rank > ?4
+		  AND NOT EXISTS (SELECT 1 FROM binding b WHERE b.window_id = r.id AND b.session = ?2)`
 	for _, q := range []string{
 		`DELETE FROM owed WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM event WHERE window_id IN (` + gone + `)`,
@@ -862,7 +862,7 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 			return 0, err
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM window WHERE first_seen < ?1 AND NOT EXISTS (SELECT 1 FROM binding b WHERE b.window_id = window.id)`, ms); err != nil {
+	if _, err := tx.Exec(`DELETE FROM window WHERE id IN (`+gone+`) AND NOT EXISTS (SELECT 1 FROM binding b WHERE b.window_id = window.id)`, ms, session.Unix(), sec, keep); err != nil {
 		return 0, err
 	}
 	res, err := tx.Exec(`DELETE FROM placement WHERE closed_by IN (SELECT id FROM change WHERE at < ?)`, ms)

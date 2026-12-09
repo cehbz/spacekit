@@ -1257,7 +1257,6 @@ func TestAppIsManagedAfterTwoLogins(t *testing.T) {
 // recently bound, it survives Prune, and Prune succeeds and does the rest of
 // its pruning.
 func TestPruneKeepsAnUnboundWindowWithinKeepAndPrunesTheRest(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	old := t0.Add(-100 * 24 * time.Hour)
