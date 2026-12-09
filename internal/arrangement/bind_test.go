@@ -257,7 +257,6 @@ func candidate(title string, f layout.Rect) Stored {
 func score(f Seen, c Stored) float64 { return Score(f, c, []Stored{c}, DefaultParams()) }
 
 func TestScoreNearerSizeScoresMore(t *testing.T) {
-	pending(t)
 	c := candidate("", target)
 	same, near, far := score(fresh(900, "", target), c), score(fresh(900, "", at(target, 0, 0, 35, 0)), c), score(fresh(900, "", at(target, 0, 0, 400, 0)), c)
 	if !(same > near && near > far) {
@@ -266,7 +265,6 @@ func TestScoreNearerSizeScoresMore(t *testing.T) {
 }
 
 func TestScoreNearerPositionScoresMoreAtTheSameSize(t *testing.T) {
-	pending(t)
 	c := candidate("", target)
 	same, near, far := score(fresh(900, "", target), c), score(fresh(900, "", at(target, 40, 0, 0, 0)), c), score(fresh(900, "", at(target, 400, 300, 0, 0)), c)
 	if !(same > near && near > far) {
@@ -275,7 +273,6 @@ func TestScoreNearerPositionScoresMoreAtTheSameSize(t *testing.T) {
 }
 
 func TestScoreCandidateOnTheFreshWindowsSpaceScoresMore(t *testing.T) {
-	pending(t)
 	f := fresh(900, "", target)
 	here, there := candidate("", target), candidate("", target)
 	there.Space = "S2"
@@ -287,7 +284,6 @@ func TestScoreCandidateOnTheFreshWindowsSpaceScoresMore(t *testing.T) {
 // A different title says nothing: it scores as an untitled window does. The
 // same title says something.
 func TestScoreDifferentTitleSaysNothing(t *testing.T) {
-	pending(t)
 	c := candidate("A", target)
 	other, untitled, same := score(fresh(900, "B", target), c), score(fresh(900, "", target), c), score(fresh(900, "A", target), c)
 	if other != untitled {
@@ -299,7 +295,6 @@ func TestScoreDifferentTitleSaysNothing(t *testing.T) {
 }
 
 func TestScoreTitleIgnoresUnreadCounts(t *testing.T) {
-	pending(t)
 	c := candidate("Inbox", target)
 	counted, plain, untitled := score(fresh(900, "(3) Inbox", target), c), score(fresh(900, "Inbox", target), c), score(fresh(900, "", target), c)
 	if counted != plain || !(counted > untitled) {
@@ -310,7 +305,6 @@ func TestScoreTitleIgnoresUnreadCounts(t *testing.T) {
 // A title held by fewer of the app's stored windows scores more. The holders
 // counted include the app's live windows.
 func TestScoreRarerTitleScoresMore(t *testing.T) {
-	pending(t)
 	c := candidate("Inbox", target)
 	f := fresh(900, "Inbox", target)
 	alone := []Stored{c, left(2, "Calendar", "S2", odd), left(3, "Drive", "S3", rightHalf)}
@@ -325,7 +319,6 @@ func TestScoreRarerTitleScoresMore(t *testing.T) {
 }
 
 func TestScoreRecentlyBoundCandidateScoresMore(t *testing.T) {
-	pending(t)
 	f := fresh(900, "", target)
 	recent, stale := candidate("", target), candidate("", target)
 	stale.Missed = 3
@@ -335,7 +328,6 @@ func TestScoreRecentlyBoundCandidateScoresMore(t *testing.T) {
 }
 
 func TestScoreCandidateWithNoTargetHereScoresLess(t *testing.T) {
-	pending(t)
 	f := fresh(900, "", target)
 	placed := candidate("", target)
 	unplaced := placed
@@ -348,7 +340,6 @@ func TestScoreCandidateWithNoTargetHereScoresLess(t *testing.T) {
 // A fullscreen fresh window offers no place: its score is the same whatever
 // the candidate's target frame, while a normal window's is not.
 func TestScoreFullscreenFreshWindowHasNoPlace(t *testing.T) {
-	pending(t)
 	near, far := candidate("autobrr", target), candidate("autobrr", at(target, 900, 500, 600, 400))
 	fs := fresh(900, "autobrr", target)
 	fs.Placement = FullscreenOn("D1")
