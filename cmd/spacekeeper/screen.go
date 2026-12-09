@@ -176,7 +176,7 @@ func (s *screen) readOne(wid uint32) {
 }
 
 // transit takes a held window off its space between a detach and the attach
-// that follows: it stays in Current, on no space, so no decide sees it. A
+// that follows: it stays in Current, on no space, so no reconciliation sees it. A
 // window already in transit is left as it is.
 func (s *screen) transit(wid uint32) {
 	_, placed := s.pic.winSpace[wid]

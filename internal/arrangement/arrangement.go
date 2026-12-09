@@ -42,7 +42,7 @@ func SameFrame(a, b layout.Rect) bool {
 }
 
 // Progress records whether a put of a dirty window has been attempted, for
-// the next decide.
+// the next reconciliation.
 type Progress int
 
 const (
@@ -68,7 +68,7 @@ type Seen struct {
 	Placement
 }
 
-// Look is one decide's input: the windows in Current to decide, and which of
+// Look is one reconciliation's input: the windows in Current to reconcile, and which of
 // them changed for a system cause (a display change, a reappearance after a
 // reboot or relaunch, a put). A window not in System changed for the user.
 type Look struct {
@@ -93,10 +93,10 @@ type Decision struct {
 	Window       int64 // 0: a window never seen before
 	Seen         Seen
 	Want         Placement // Put, Failed: the target
-	Move, Resize bool      // Put: what to do at this decide; a fullscreen target is one Move
+	Move, Resize bool      // Put: what to do at this reconciliation; a fullscreen target is one Move
 }
 
-// Decide compares each seen window with its record. A window with no record
+// Reconcile compares each seen window with its record. A window with no record
 // or no target is adopted where it is. A window at its target is clean (a
 // decision only when it was dirty). A dirty window off target that no put has
 // tried yet was marked by an explicit instruction (owe, undo, a reappearance)
@@ -106,7 +106,7 @@ type Decision struct {
 // the next cause; look.Retry is that next cause, and the window is put again.
 // A window off target with no system cause moved for the user: the target
 // follows it. Recorded windows the look did not see are left alone.
-func Decide(recorded []Recorded, look Look) []Decision {
+func Reconcile(recorded []Recorded, look Look) []Decision {
 	byBinding := make(map[uint32]Recorded, len(recorded))
 	for _, r := range recorded {
 		byBinding[r.Binding] = r
@@ -151,7 +151,7 @@ func put(r Recorded, s Seen) Decision {
 	return d
 }
 
-// Progress is what a put leaves for the next decide: Attempted once the
+// Progress is what a put leaves for the next reconciliation: Attempted once the
 // window was moved or resized. ok is false when nothing was done.
 func (d Decision) Progress() (p Progress, ok bool) {
 	if d.Kind == Put && (d.Move || d.Resize) {

@@ -104,7 +104,7 @@ var migrations = []string{
 	// 7: a binding lasts a login session, not a boot: the window server reuses
 	// ids across the logins of one boot. The key is the session's start.
 	`ALTER TABLE binding RENAME COLUMN boot TO session`,
-	// 8: the logins at whose first decide each app had a window.
+	// 8: the logins at whose first reconciliation each app had a window.
 	`CREATE TABLE app_login (
 	  app_id  INTEGER NOT NULL REFERENCES app(id),
 	  session INTEGER NOT NULL,
@@ -112,7 +112,7 @@ var migrations = []string{
 	)`,
 	// 9: seed app_login from the binding history. A change's login session
 	// is the latest binding session at or before it; the login's first
-	// decide is its earliest adopt or bind, and an app is present at the
+	// reconciliation is its earliest adopt or bind, and an app is present at the
 	// login when a window of it is adopted or bound within PresentWithin
 	// (300000 ms) of that.
 	`INSERT OR IGNORE INTO app_login(app_id, session)
@@ -239,7 +239,7 @@ func (s *Store) Recorded(arr int64, session time.Time) ([]arrangement.Recorded, 
 	return out, rows.Err()
 }
 
-// Apply records what a decide decided, in one transaction and under one
+// Apply records what a reconciliation reconciled, in one transaction and under one
 // change. Decisions that alter nothing write nothing.
 func (s *Store) Apply(arr int64, session, at time.Time, cause string, ds []arrangement.Decision) error {
 	if !writes(ds) {
@@ -516,7 +516,7 @@ func (s *Store) Stored(arr int64) ([]arrangement.Stored, error) {
 // has none.
 type App struct{ Bundle, Name string }
 
-// RecordLogin records the apps that had a window at a login's first decide.
+// RecordLogin records the apps that had a window at a login's first reconciliation.
 // A login session is recorded once per app however often it is recorded.
 func (s *Store) RecordLogin(session time.Time, apps []App) error {
 	tx, err := s.db.Begin()
@@ -536,13 +536,13 @@ func (s *Store) RecordLogin(session time.Time, apps []App) error {
 	return tx.Commit()
 }
 
-// PresentWithin is how long after a login's first decide a window still
+// PresentWithin is how long after a login's first reconciliation a window still
 // makes its app present at the login (DESIGN.md, App).
 const PresentWithin = 5 * time.Minute
 
-// FirstDecideOfLogin reports whether nothing has been recorded for a login
+// FirstReconcileOfLogin reports whether nothing has been recorded for a login
 // session yet: no app's login and no binding.
-func (s *Store) FirstDecideOfLogin(session time.Time) (bool, error) {
+func (s *Store) FirstReconcileOfLogin(session time.Time) (bool, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM app_login WHERE session = ?1) + (SELECT COUNT(*) FROM binding WHERE session = ?1)`, session.Unix()).Scan(&n)
 	return n == 0, err

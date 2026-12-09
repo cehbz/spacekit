@@ -8,7 +8,7 @@ import (
 	"github.com/cehbz/spacekit/internal/event"
 )
 
-// settler compresses the streams into the events the model decides on: one
+// settler compresses the streams into the events the model reconciles on: one
 // WindowQuiet per window per run of the screen's WindowChanged about it,
 // and DisplayBurstBegan and DisplayQuiet around a run of reconfigurations.
 // Window runs are keyed on the screen's output, not the window server's
@@ -64,7 +64,7 @@ func (s *settler) run(ctx context.Context) {
 func (s *settler) note(e event.Event) {
 	at := e.When()
 	switch e := e.(type) {
-	case WindowChanged: // a Gone change too: deciding a gone window changes nothing
+	case WindowChanged: // a Gone change too: reconciling a gone window changes nothing
 		s.window(e.Window, at)
 	case event.DisplayReconfigured:
 		s.windows.Clear()

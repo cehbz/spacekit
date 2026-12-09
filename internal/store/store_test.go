@@ -38,7 +38,7 @@ func count(t *testing.T, s *Store, query string, args ...any) int {
 }
 
 // arrangementWith returns the arrangement for a display set with the given
-// space keys recorded, as a decide records them before placing windows.
+// space keys recorded, as a reconciliation records them before placing windows.
 func arrangementWith(t *testing.T, s *Store, displaySet string, keys ...string) int64 {
 	t.Helper()
 	arr, err := s.Arrangement(displaySet)
@@ -770,7 +770,7 @@ func TestStoredReturnsWindowsPlacedElsewhereUnplaced(t *testing.T) {
 }
 
 // Binding a window that has no placement here does not mark it dirty: the
-// next decide adopts it where it is.
+// next reconciliation adopts it where it is.
 func TestBindToAWindowUnplacedHereIsNotDirty(t *testing.T) {
 	s := open(t)
 	air, _ := s.Arrangement("D1")

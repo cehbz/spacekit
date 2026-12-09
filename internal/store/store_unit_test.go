@@ -11,10 +11,10 @@ import (
 	"github.com/cehbz/spacekit/internal/arrangement"
 )
 
-func TestFirstDecideOfLogin(t *testing.T) {
+func TestFirstReconcileOfLogin(t *testing.T) {
 	first := func(s *Store, at time.Time) bool {
 		t.Helper()
-		ok, err := s.FirstDecideOfLogin(at)
+		ok, err := s.FirstReconcileOfLogin(at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -22,24 +22,24 @@ func TestFirstDecideOfLogin(t *testing.T) {
 	}
 	s := open(t)
 	if !first(s, session) {
-		t.Fatal("empty store: want the first decide of the login")
+		t.Fatal("empty store: want the first reconciliation of the login")
 	}
 	if err := s.RecordLogin(session, []App{{Name: "term"}}); err != nil {
 		t.Fatal(err)
 	}
 	if first(s, session) {
-		t.Fatal("after an app's login is recorded: want not the first decide")
+		t.Fatal("after an app's login is recorded: want not the first reconciliation")
 	}
 	later := session.Add(24 * time.Hour)
 	if !first(s, later) {
-		t.Fatal("another login session: want the first decide")
+		t.Fatal("another login session: want the first reconciliation")
 	}
 	arr := arrangementWith(t, s, "D1", "s1")
 	if err := s.Apply(arr, later, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(1, "s1", full)}}); err != nil {
 		t.Fatal(err)
 	}
 	if first(s, later) {
-		t.Fatal("after a binding in the session: want not the first decide")
+		t.Fatal("after a binding in the session: want not the first reconciliation")
 	}
 }
 
@@ -68,8 +68,8 @@ func TestOpenSeedsAppLoginsFromBindingHistory(t *testing.T) {
 		  (1, %d, 'startup'), (2, %d, 'window settled'), (3, %d, 'window settled'),
 		  (4, %d, 'startup'), (5, %d, 'window settled')`,
 			first1, first1+4*minute, first1+6*minute, first2, first2+6*minute),
-		// Login 1: A at the first decide, B 4 minutes after it, C 6 minutes.
-		// Login 2: A bound at the first decide, C only marked dirty then, B
+		// Login 1: A at the first reconciliation, B 4 minutes after it, C 6 minutes.
+		// Login 2: A bound at the first reconciliation, C only marked dirty then, B
 		// bound 6 minutes after it.
 		`INSERT INTO event(change_id, window_id, kind) VALUES
 		  (1, 1, 'adopted'), (2, 2, 'adopted'), (3, 3, 'adopted'),

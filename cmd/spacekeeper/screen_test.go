@@ -250,7 +250,7 @@ func TestScreenUnlistedAttachKeepsAHeldWindow(t *testing.T) {
 	}
 }
 
-// A detach leaves the window in transit: held, on no space, and decided by
+// A detach leaves the window in transit: held, on no space, and reconciled by
 // nothing.
 func TestScreenDetachPutsAWindowInTransit(t *testing.T) {
 	r := &fakeReader{pic: testPicture()}

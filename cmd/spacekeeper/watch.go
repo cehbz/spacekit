@@ -68,7 +68,7 @@ func displaySet(spaces []layout.SavedSpace) string {
 	return strings.Join(ids, ",")
 }
 
-// seenWindows are the snapshot's windows a decide sees: each on a user
+// seenWindows are the snapshot's windows a reconciliation sees: each on a user
 // desktop at its frame, and each titled window fullscreen on a display. An
 // untitled fullscreen window (a transition's transient, Chrome's toolbar
 // strip) could never be bound, so it is not seen and never recorded; nor is
@@ -101,7 +101,7 @@ func placementText(p arrangement.Placement) string {
 	return fmt.Sprintf("%.8s %.0f,%.0f %.0fx%.0f", p.Space, p.Frame.X, p.Frame.Y, p.Frame.W, p.Frame.H)
 }
 
-// logDecisions writes one line per decide that did something, and one line
+// logDecisions writes one line per reconciliation that did something, and one line
 // per failed put.
 func logDecisions(cause string, ds []arrangement.Decision) {
 	var adopted, dirty, put, clean, failed int
@@ -142,7 +142,7 @@ func logDecisions(cause string, ds []arrangement.Decision) {
 	if adopted+dirty+put+clean+failed == 0 {
 		return
 	}
-	line := fmt.Sprintf("decide (%s): adopted %d, dirty %d, put %d, clean %d, failed %d", cause, adopted, dirty, put, clean, failed)
+	line := fmt.Sprintf("reconcile (%s): adopted %d, dirty %d, put %d, clean %d, failed %d", cause, adopted, dirty, put, clean, failed)
 	if len(touched) > 0 {
 		line += ": " + strings.Join(touched, "; ")
 	}
