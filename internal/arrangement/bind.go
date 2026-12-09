@@ -40,6 +40,9 @@ type Params struct {
 	Margin    float64   // a pairing is kept when the best pairing beats the best without it by this much
 }
 
+// marginTolerance absorbs float rounding in sums that equal the margin exactly.
+const marginTolerance = 1e-9
+
 // DefaultParams are fitted to the labelled history of past bindings
 // (.plans/2026-12-08-binding/research-weights.md, set B): judged by what
 // followed each binding, not by what the old rules chose.
@@ -190,7 +193,7 @@ func Bind(fresh []Seen, stored []Stored, session int64, login bool, live map[uin
 			score[i][j] = math.Inf(-1)
 			without, _ := assign(score)
 			score[i][j] = s
-			if best-without >= p.Margin {
+			if best-without >= p.Margin-marginTolerance {
 				out[fs[i].Binding] = cands[j].Window
 			}
 		}
