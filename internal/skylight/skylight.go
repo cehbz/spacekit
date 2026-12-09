@@ -173,6 +173,7 @@ int sk_move_windows_to_space(const uint32_t *wids, int count, unsigned long long
 char *sk_bundle_id_for_pid(int pid);
 // Implemented in ax.m.
 int sk_window_ax_frame(int pid, uint32_t wid, double *x, double *y, double *w, double *h);
+int sk_window_ax_role(int pid, uint32_t wid, char *role, char *subrole, int n);
 int sk_set_window_frame(int pid, uint32_t wid, double x, double y, double w, double h);
 int sk_set_window_fullscreen(int pid, uint32_t wid, int on);
 CFDataRef sk_window_titles(int pid);
@@ -432,6 +433,16 @@ func WindowAXFrame(pid int, wid uint32) (x, y, w, h float64, ok bool) {
 	var cx, cy, cw, ch C.double
 	rc := C.sk_window_ax_frame(C.int(pid), C.uint32_t(wid), &cx, &cy, &cw, &ch)
 	return float64(cx), float64(cy), float64(cw), float64(ch), rc == 0
+}
+
+// WindowAXRole is the role and subrole a window's app reports for it through
+// Accessibility, such as AXWindow and AXStandardWindow; ok is false when the
+// app does not list the window (windows on an inactive space, or an app
+// without AX).
+func WindowAXRole(pid int, wid uint32) (role, subrole string, ok bool) {
+	var r, s [128]C.char
+	rc := C.sk_window_ax_role(C.int(pid), C.uint32_t(wid), &r[0], &s[0], C.int(len(r)))
+	return C.GoString(&r[0]), C.GoString(&s[0]), rc == 0
 }
 
 // WindowParent is the window the window server has wid attached to (a sheet's

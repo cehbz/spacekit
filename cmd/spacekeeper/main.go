@@ -360,7 +360,8 @@ func readAll() (*snapshot, error) {
 }
 
 // inspectCmd is a diagnostic: for each window, the space it is on, its
-// window server frame, and the frame its app reports through Accessibility.
+// window server frame, and the frame, role and subrole its app reports
+// through Accessibility.
 // "MISMATCH" marks a window whose app disagrees with the window server
 // about where it is, the state a window can be left in after a display drop.
 func inspectCmd() error {
@@ -375,7 +376,8 @@ func inspectCmd() error {
 }
 
 // inspectLine is one window of the listing: id, app, title, space, the
-// window server's frame and the app's AX frame, with MISMATCH when they differ.
+// window server's frame and the app's AX frame, with MISMATCH when they
+// differ, and the app's AX role/subrole.
 func inspectLine(s *snapshot, w layout.LiveWindow) string {
 	space := s.idToKey[s.winSpace[w.ID]]
 	if d, ok := s.fsWindow[w.ID]; ok {
@@ -390,6 +392,9 @@ func inspectLine(s *snapshot, w layout.LiveWindow) string {
 		}
 	} else {
 		line += " ax=-"
+	}
+	if role, subrole, ok := skylight.WindowAXRole(w.OwnerPID, w.ID); ok {
+		line += " role=" + role + "/" + subrole
 	}
 	return line
 }
