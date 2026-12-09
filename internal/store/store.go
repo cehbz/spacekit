@@ -104,6 +104,12 @@ var migrations = []string{
 	// 7: a binding lasts a login session, not a boot: the window server reuses
 	// ids across the logins of one boot. The key is the session's start.
 	`ALTER TABLE binding RENAME COLUMN boot TO session`,
+	// 8: the logins at whose first decide each app had a window.
+	`CREATE TABLE app_login (
+	  app_id  INTEGER NOT NULL REFERENCES app(id),
+	  session INTEGER NOT NULL,
+	  PRIMARY KEY (app_id, session)
+	)`,
 }
 
 func migrate(db *sql.DB) error {
@@ -458,14 +464,14 @@ func (s *Store) RefreshTitles(session time.Time, seen []arrangement.Seen) error 
 // binding, the logins it missed (the login sessions after its latest binding
 // in which a window of its app was bound) and, when it has one, its open
 // placement in the arrangement.
-//
-// Stub: Missed is left 0.
 func (s *Store) Stored(arr int64) ([]arrangement.Stored, error) {
 	rows, err := s.db.Query(`
 		SELECT w.id, a.bundle, a.name, w.title,
 		       p.space IS NOT NULL, COALESCE(p.space, ''), COALESCE(sp.fullscreen, 0), COALESCE(sp.display, ''),
 		       COALESCE(p.x, 0), COALESCE(p.y, 0), COALESCE(p.w, 0), COALESCE(p.h, 0),
-		       COALESCE(b.session, 0), COALESCE(b.wid, 0)
+		       COALESCE(b.session, 0), COALESCE(b.wid, 0),
+		       (SELECT COUNT(DISTINCT b2.session) FROM binding b2 JOIN window w2 ON w2.id = b2.window_id
+		         WHERE w2.app_id = w.app_id AND b2.session > COALESCE(b.session, 0))
 		FROM window w
 		JOIN app a ON a.id = w.app_id
 		LEFT JOIN placement p ON p.window_id = w.id AND p.arrangement_id = ?1 AND p.closed_by IS NULL
@@ -483,7 +489,7 @@ func (s *Store) Stored(arr int64) ([]arrangement.Stored, error) {
 		var fullscreen bool
 		var f layout.Rect
 		if err := rows.Scan(&o.Window, &o.Bundle, &o.App, &o.Title, &o.Placed, &space, &fullscreen, &display, &f.X, &f.Y, &f.W, &f.H,
-			&o.Session, &o.Binding); err != nil {
+			&o.Session, &o.Binding, &o.Missed); err != nil {
 			return nil, err
 		}
 		o.Placement = readPlacement(space, fullscreen, display, f)
@@ -498,15 +504,32 @@ type App struct{ Bundle, Name string }
 
 // RecordLogin records the apps that had a window at a login's first decide.
 // A login session is recorded once per app however often it is recorded.
-//
-// Stub: records nothing.
-func (s *Store) RecordLogin(session time.Time, apps []App) error { return nil }
+func (s *Store) RecordLogin(session time.Time, apps []App) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, a := range apps {
+		id, err := appID(tx, a.Bundle, a.Name)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO app_login(app_id, session) VALUES (?, ?)`, id, session.Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
 
 // Managed reports whether an app has had windows at two or more logins. The
 // config file's unmanaged list is the agent's to apply.
-//
-// Stub: no app is managed.
-func (s *Store) Managed(a App) (bool, error) { return false, nil }
+func (s *Store) Managed(a App) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM app_login l JOIN app ON app.id = l.app_id
+		WHERE app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`, a.Bundle, a.Name).Scan(&n)
+	return n >= 2, err
+}
 
 // Bound pairs a stored window with the fresh window that recreates it.
 type Bound struct {
@@ -729,9 +752,6 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 // current login session; closed placement versions whose closing change
 // predates it, the events of changes that old, and changes nothing refers to
 // any more. It returns the number of closed placement versions deleted.
-//
-// Stub: windows are deleted as before, every one last bound before the
-// cutoff; keep is ignored.
 func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -739,15 +759,21 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 	}
 	defer tx.Rollback()
 	ms, sec := cutoff.UnixMilli(), cutoff.Unix()
-	gone := `SELECT w.id FROM window w WHERE w.first_seen < ?1 AND NOT EXISTS
-		(SELECT 1 FROM binding b WHERE b.window_id = w.id AND (b.session = ?2 OR b.session >= ?3))`
+	gone := `SELECT id FROM (
+		SELECT w.id, w.first_seen,
+		       (SELECT MAX(session) FROM binding b WHERE b.window_id = w.id) AS last,
+		       ROW_NUMBER() OVER (PARTITION BY w.app_id
+		         ORDER BY (SELECT MAX(session) FROM binding b WHERE b.window_id = w.id) DESC, w.id DESC) AS rank
+		FROM window w)
+		WHERE first_seen < ?1 AND COALESCE(last, 0) < ?3 AND rank > ?4
+		  AND NOT EXISTS (SELECT 1 FROM binding b WHERE b.window_id = id AND b.session = ?2)`
 	for _, q := range []string{
 		`DELETE FROM owed WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM event WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM placement WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM binding WHERE window_id IN (` + gone + `)`,
 	} {
-		if _, err := tx.Exec(q, ms, session.Unix(), sec); err != nil {
+		if _, err := tx.Exec(q, ms, session.Unix(), sec, keep); err != nil {
 			return 0, err
 		}
 	}

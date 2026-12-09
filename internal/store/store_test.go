@@ -1143,7 +1143,6 @@ func windowsOf(t *testing.T, s *Store, bundle string) map[int64]bool {
 // Past the cutoff a window is deleted once its app has N windows bound more
 // recently: an app keeps its N most recently bound windows however old.
 func TestPruneKeepsEachAppsNMostRecentlyBoundWindows(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	cutoff := t0.Add(-90 * 24 * time.Hour)
@@ -1192,7 +1191,6 @@ func TestPruneKeepsEachAppsNMostRecentlyBoundWindows(t *testing.T) {
 // the session began before the cutoff and its app has more than N windows
 // bound in it.
 func TestPruneNeverDeletesAWindowBoundInTheCurrentLoginSession(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	cutoff := t0.Add(-90 * 24 * time.Hour)
@@ -1211,7 +1209,6 @@ func TestPruneNeverDeletesAWindowBoundInTheCurrentLoginSession(t *testing.T) {
 // Missed counts the logins after a window's latest binding in which its app
 // had a bound window, not every login.
 func TestStoredMissedCountsOnlyLoginsInWhichItsAppWasBound(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	day := func(d int) time.Time { return session.Add(time.Duration(d) * 24 * time.Hour) }
@@ -1237,7 +1234,6 @@ func TestStoredMissedCountsOnlyLoginsInWhichItsAppWasBound(t *testing.T) {
 
 // An app's logins are recorded, and an app is managed once it has two.
 func TestAppIsManagedAfterTwoLogins(t *testing.T) {
-	pending(t)
 	s := open(t)
 	twice := App{Bundle: "com.example", Name: "Example"}
 	once := App{Name: "term"}
