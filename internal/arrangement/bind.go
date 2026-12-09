@@ -1,6 +1,9 @@
 package arrangement
 
-import "regexp"
+import (
+	"math"
+	"regexp"
+)
 
 // Stored is a window as the store last knew it bound: a candidate for
 // binding to a fresh window-server id once that binding is dead. Placement is
@@ -37,17 +40,91 @@ type Params struct {
 	Margin    float64   // a pairing is kept when the best pairing beats the best without it by this much
 }
 
-// DefaultParams are the hand-set weights. Placeholder: the values set
-// against past bindings replace these.
-func DefaultParams() Params { return Params{} }
+// DefaultParams are fitted to the labelled history of past bindings
+// (.plans/2026-12-08-binding/research-weights.md, set B): judged by what
+// followed each binding, not by what the old rules chose.
+func DefaultParams() Params {
+	return Params{
+		Size:      Curve{{0, 1}, {40, 0}, {100, -1}, {300, -4}},
+		Position:  Curve{{0, 1}, {150, 0}, {500, -1}},
+		SameSpace: 1,
+		NoTarget:  -4,
+		Title:     4,
+		Recency:   []float64{0.7, -1, -1.5, -3.6},
+		NewLogin:  -0.3,
+		NewOther:  2.5,
+		Margin:    1,
+	}
+}
+
+// At is the curve's value at distance d: linear between knots, flat beyond
+// either end.
+func (c Curve) At(d float64) float64 {
+	if len(c) == 0 {
+		return 0
+	}
+	if d <= c[0].Distance {
+		return c[0].LogRatio
+	}
+	for i := 1; i < len(c); i++ {
+		if d <= c[i].Distance {
+			a, b := c[i-1], c[i]
+			return a.LogRatio + (b.LogRatio-a.LogRatio)*(d-a.Distance)/(b.Distance-a.Distance)
+		}
+	}
+	return c[len(c)-1].LogRatio
+}
+
+// positionWithin is the size difference within which position counts: past
+// it the windows differ in size, and where they sit says nothing more.
+const positionWithin = 40
 
 // Score is the log-odds that fresh window f is stored window c recreated,
 // summed from the evidence's likelihood ratios: place against c's target in
 // the arrangement being decided (size, position given size, same space, or
-// the ratio for no target here; none when either window is fullscreen),
-// title (unread counts removed, weighted by its rarity among all, the app's
-// stored windows) and recency.
-func Score(f Seen, c Stored, all []Stored, p Params) float64 { return 0 }
+// the ratio for no target here, scaled by how many of the app's windows have
+// one; none when either window is fullscreen), title (unread counts removed,
+// weighted by its rarity among all, the app's stored windows) and recency.
+func Score(f Seen, c Stored, all []Stored, p Params) float64 {
+	s := 0.0
+	switch {
+	case f.Fullscreen != "" || c.Fullscreen != "":
+		// no place
+	case !c.Placed:
+		placed := 0
+		for _, o := range all {
+			if o.Placed {
+				placed++
+			}
+		}
+		if len(all) > 0 {
+			s += p.NoTarget * float64(placed) / float64(len(all))
+		}
+	default:
+		ds := math.Max(math.Abs(f.Frame.W-c.Frame.W), math.Abs(f.Frame.H-c.Frame.H))
+		s += p.Size.At(ds)
+		if ds <= positionWithin {
+			dp := math.Max(math.Abs(f.Frame.X-c.Frame.X), math.Abs(f.Frame.Y-c.Frame.Y))
+			s += p.Position.At(dp)
+		}
+		if f.Space == c.Space {
+			s += p.SameSpace
+		}
+	}
+	if t := count.ReplaceAllString(f.Title, ""); t != "" && t == count.ReplaceAllString(c.Title, "") {
+		holders := 0
+		for _, o := range all {
+			if count.ReplaceAllString(o.Title, "") == t {
+				holders++
+			}
+		}
+		s += p.Title - math.Log(float64(max(holders, 1)))
+	}
+	if n := len(p.Recency); n > 0 {
+		s += p.Recency[min(c.Missed, n-1)]
+	}
+	return s
+}
 
 // Evidence that a fresh window is a stored one recreated, strongest first.
 // Frame outranks title: titles change with tabs, documents and loading
