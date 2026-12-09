@@ -3,6 +3,7 @@ package arrangement
 import (
 	"math"
 	"regexp"
+	"strings"
 )
 
 // Stored is a window as the store last knew it bound: a candidate for
@@ -114,10 +115,10 @@ func Score(f Seen, c Stored, all []Stored, p Params) float64 {
 			s += p.SameSpace
 		}
 	}
-	if t := count.ReplaceAllString(f.Title, ""); t != "" && t == count.ReplaceAllString(c.Title, "") {
+	if t := bare(f.Title); t != "" && t == bare(c.Title) {
 		holders := 0
 		for _, o := range all {
-			if count.ReplaceAllString(o.Title, "") == t {
+			if bare(o.Title) == t {
 				holders++
 			}
 		}
@@ -275,6 +276,11 @@ func assign(score [][]float64) (float64, []int) {
 // count is an unread count in a title, "(3) " or "(6/0) ", which apps change
 // between login sessions.
 var count = regexp.MustCompile(`\(\d+(/\d+)?\) ?`)
+
+// bare is a title without its unread counts.
+func bare(title string) string {
+	return strings.TrimSpace(count.ReplaceAllString(title, ""))
+}
 
 // appKey identifies an app: its bundle id, or its name when it has none.
 func appKey(bundle, app string) string {
