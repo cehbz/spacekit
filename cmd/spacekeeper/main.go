@@ -4,7 +4,8 @@
 // Read side is SIP-safe SkyLight introspection. Write side is the
 // SIP-enabled bridged move operation (Tahoe 26.4+) and Accessibility for
 // frames. Space identity is UUID + (display UUID, index) fallback; windows
-// are re-identified across sessions by app + title + frame.
+// are bound to their records across sessions by weighing all the evidence
+// (DESIGN.md, Binding).
 package main
 
 import (

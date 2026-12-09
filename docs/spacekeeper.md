@@ -1,0 +1,52 @@
+# spacekeeper
+
+Keeps each window on its space and at its frame, and puts it back after a reboot or a display reconfiguration has scattered it. SIP stays enabled.
+
+```
+go build -o spacekeeper ./cmd/spacekeeper
+
+spacekeeper watch [-interval 1m]  run resident (the launchd agent): keep the arrangement and put windows back
+spacekeeper inspect             each window with its space, the window server's frame, and the frame its app reports via Accessibility
+spacekeeper inspect [-record] [-last N] W
+                                one window's record, bindings, and its decisions interleaved with the window-server events behind them;
+                                W is a window id or text in an open window's app name or title (-record: a record id)
+spacekeeper log [-last N] [-v]  recent changes to the arrangement and display changes; -v lists each window
+spacekeeper log -events [-last N] [-since T]  the raw event stream; T in RFC 3339
+spacekeeper undo N              revert change N from the log; the agent puts the windows back within a minute
+spacekeeper owe                 mark every window on screen that has a target dirty; the agent puts each back within a minute
+spacekeeper apps [-apply]       each app, managed or unmanaged, with its logins and records; -apply deletes the unmanaged apps' records
+spacekeeper frames [-for 20s] [-every 200ms]  sample each window's drawn rect against its frame; run while switching spaces
+spacekeeper place [-space id] W X Y WIDTH HEIGHT  move or resize window W (needs Accessibility; for on-machine tests)
+```
+
+Flags go before positional arguments.
+
+## The agent
+
+`make agent-install` runs `spacekeeper watch` as a launchd agent (`bz.ceh.spacekeeper`, KeepAlive, plist in `dist/`); `make agent-uninstall` removes it, and `make install` restarts it when it is loaded.
+
+For each set of displays the agent records where each window of a managed app belongs, its space and frame or fullscreen on a display. It keeps its own picture of the session from the window server's events and validates it against a full read once a minute. When the events about a window settle, it compares the window with its target: a window the system moved, by a display change, a relaunch or a login, is put back, and one you moved takes its target with it. A window that comes back under a new window-server id is bound to its stored record by weighing its evidence, or taken as new. The rules and their timings are the Model in [DESIGN.md](../DESIGN.md#model).
+
+- A put that does not take is logged as `put failed` and tried again at the next display change.
+- Restoring a window to fullscreen, or taking one out of fullscreen, steps its display with Ctrl+Arrow; each step moves the pointer to that display for about a tenth of a second and back. macOS puts a restored fullscreen space last on its display. A failed return leaves the display on the fullscreen space; switch back by hand.
+
+Log: `~/Library/Logs/spacekeeper/watch.log`. Store: `~/.config/spacekeeper/spacekeeper.db` (SQLite), holding the targets with their history and the journal of events.
+
+Config: `~/.config/spacekeeper/config.toml`, optional, read when the agent starts. `unmanaged` lists apps whose windows spacekeeper leaves alone (bundle ids, or names of apps without one), such as `["com.apple.finder", "com.1password.1password"]`; any other app is managed once it has had windows at two logins. `keep` (default 9, at least 1): a window last bound more than 90 days ago is deleted once its app has this many windows bound more recently. Any other key is an error, and the agent won't start.
+
+The read side is SkyLight introspection (`SLSCopyManagedDisplaySpaces`, `SLSCopySpacesForWindows`, `SLSGetWindowBounds`), callable from any process. The write side is `SLSBridgedMoveWindowsToManagedSpaceOperation`, the bridged operation that works with SIP enabled since macOS 26.4. It is private and may vanish in any update; spacekeeper resolves it at runtime and reports clearly when it is unavailable. Verified working on macOS 27.2.1.
+
+## Limits
+
+Windows on all spaces, sheets and other child windows are not placed, and Split View pairs are not restored as pairs. An app is unmanaged, its windows left where it opens them, until it has had windows at two logins, and always when it is on the config file's `unmanaged` list. Missing desktops are not recreated, and a restored fullscreen space is not moved back to its old position among its display's spaces.
+
+## Screen Recording
+
+Cross-space window titles come from `kCGWindowName`, which needs Screen Recording permission. Without it, titles are limited to an Accessibility fallback that covers only the active space, and a window on another space is bound without title evidence: more windows go unbound, and an app's similar windows are told apart by place alone.
+
+macOS attributes the permission to the **responsible process**, not necessarily to the binary:
+
+- **Under the launchd agent** (`watch`), spacekeeper is its own responsible process and TCC subject, so grant Screen Recording to spacekeeper itself. This is the path that matters for binding.
+- **Run by hand from a terminal** (`inspect`, `owe`), the responsible process is the terminal or shell, not spacekeeper, so titles on other spaces are missing unless the terminal app is granted Screen Recording.
+
+Grant under System Settings, Privacy & Security, Screen & System Audio Recording. As with Accessibility, changing the signing certificate orphans the grant: remove the stale row and re-grant.
