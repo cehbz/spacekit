@@ -31,6 +31,7 @@ type model struct {
 	st             *store.Store
 	cfg            config
 	session        func() time.Time // the login session's start; tests substitute
+	now            func() time.Time // a decide's time; tests substitute
 	pic            *snapshot
 	hold           struct{ locked, asleep, poweringOff, display, putting bool }
 	pending        pendingDecide
@@ -54,7 +55,7 @@ type pendingDecide struct {
 
 // newModel subscribes at once.
 func newModel(b *bus.Bus, st *store.Store, cfg config) *model {
-	return &model{b: b, st: st, cfg: cfg, session: loginTime, grace: displayGrace, putGrace: putGrace,
+	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, putGrace: putGrace,
 		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, PutEnded{}, Tick{},
 			event.SessionLocked{}, event.SessionUnlocked{}, event.ScreensSlept{}, event.ScreensWoke{},
 			event.SystemSleeping{}, event.SystemWoke{}, event.PoweringOff{})}
@@ -228,7 +229,7 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 			}
 		}
 	}
-	session, now := m.session(), time.Now()
+	session, now := m.session(), m.now()
 	fail := func(err error) { log.Printf("decide (%s) failed: %v", cause, err) }
 	arr, err := m.st.Arrangement(displaySet(m.pic.spaces))
 	if err != nil {

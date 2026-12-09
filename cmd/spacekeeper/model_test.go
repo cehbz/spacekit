@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -564,10 +565,16 @@ func restartModel(t *testing.T, st *store.Store, day int) (*bus.Bus, *bus.Subscr
 
 // restartModelWith is restartModel with the config cfg.
 func restartModelWith(t *testing.T, st *store.Store, day int, cfg config) (*bus.Bus, *bus.Subscription) {
+	return restartModelAt(t, st, day, cfg, time.Now)
+}
+
+// restartModelAt is restartModelWith with decides timed by now.
+func restartModelAt(t *testing.T, st *store.Store, day int, cfg config, now func() time.Time) (*bus.Bus, *bus.Subscription) {
 	b := bus.New()
 	out := b.Subscribe("t", TargetChanged{}, PutWanted{})
 	m := newModel(b, st, cfg)
 	m.session = func() time.Time { return time.Date(2026, 11, day, 7, 0, 0, 0, time.UTC) }
+	m.now = now
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go m.run(ctx)
@@ -1223,6 +1230,117 @@ func TestModelAppPresentAtTwoLoginsIsManagedFromTheSecond(t *testing.T) {
 		if ks := kinds[wid]; len(ks) != 1 || ks[0] != arrangement.Put || !wanted[wid] {
 			t.Fatalf("third login, window %d: %v, put wanted %v; want bound and put", wid, ks, wanted[wid])
 		}
+	}
+}
+
+// lateLogin is D1 with no windows, then B's window wid alone at its frame
+// on space sp (100 is s1, 200 is s2): an app opened at login after the
+// agent's first decide.
+func lateLogin(wid uint32, sp uint64) (empty, late *snapshot) {
+	empty = testPicture()
+	empty.windows, empty.winSpace, empty.all = nil, map[uint32]uint64{}, nil
+	late = testPicture()
+	late.windows = []layout.LiveWindow{{ID: wid, OwnerPID: 11, OwnerName: "B", BundleID: "b.app", Title: "two", Frame: layout.Rect{X: 10, Y: 10, W: 200, H: 200}}}
+	late.winSpace = map[uint32]uint64{wid: sp}
+	late.all = []layout.ListedWindow{{ID: wid, OwnerName: "B", Title: "two"}}
+	return empty, late
+}
+
+// An app whose window first appears in a later decide, within 5 minutes of
+// the login's first decide, is present at that login: after two such logins
+// its window is adopted at the second and bound and put at the third.
+func TestModelAppOpenedSoonAfterLoginIsPresentAtIt(t *testing.T) {
+	pending(t)
+	st := bareStore(t)
+	empty, late := lateLogin(2, 200)
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(empty))
+	b1.Publish(current(late))
+	b1.Publish(WindowQuiet{Stamp: event.Now(), Window: 2})
+	expectNone(t, out1, 300*time.Millisecond) // first login: B is not managed yet
+	b1.Close()
+
+	b2, out2 := restartModel(t, st, 8)
+	b2.Publish(current(empty))
+	b2.Publish(current(late))
+	b2.Publish(WindowQuiet{Stamp: event.Now(), Window: 2})
+	if ds := decisionsOf(t, out2, 1); len(ds) != 1 || ds[0].Kind != arrangement.Adopt || ds[0].Seen.Binding != 2 {
+		t.Fatalf("second login: %+v, want B's window 2 adopted", ds)
+	}
+	settleTitles(t, b2, st, time.Date(2026, 11, 8, 7, 0, 0, 0, time.UTC), late, 2)
+	b2.Close()
+
+	_, back := lateLogin(12, 100) // its frame, on the other space
+	b3, out3 := restartModel(t, st, 9)
+	b3.Publish(current(empty))
+	b3.Publish(current(back))
+	b3.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	kinds, put := untilPut(t, out3)
+	wanted := false
+	for _, d := range put.Decisions {
+		wanted = wanted || d.Seen.Binding == 12
+	}
+	if ks := kinds[12]; len(ks) != 1 || ks[0] != arrangement.Put || !wanted {
+		t.Fatalf("third login, window 12: %v, put wanted %v; want bound and put", ks, wanted)
+	}
+}
+
+// testClock is a decide clock a test moves forward.
+type testClock struct {
+	mu    sync.Mutex
+	at    time.Time
+	reads int
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reads++
+	return c.at
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = c.at.Add(d)
+}
+
+// waitRead waits until a decide has read the clock.
+func (c *testClock) waitRead(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		c.mu.Lock()
+		n := c.reads
+		c.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no decide read the clock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// An app whose window first appears more than 5 minutes after the login's
+// first decide is not present at that login: after two such logins, its
+// window is still not adopted at the third.
+func TestModelAppOpenedLateAfterLoginIsNotPresentAtIt(t *testing.T) {
+	pending(t)
+	st := bareStore(t)
+	for i, day := range []int{7, 8, 9} {
+		clock := &testClock{at: time.Date(2026, 11, day, 7, 1, 0, 0, time.UTC)}
+		wid := uint32(2 + 10*i)
+		empty, late := lateLogin(wid, 200)
+		b, out := restartModelAt(t, st, day, defaultConfig(), clock.now)
+		b.Publish(current(empty))
+		clock.waitRead(t) // the login's first decide has run
+		clock.advance(6 * time.Minute)
+		b.Publish(current(late))
+		b.Publish(WindowQuiet{Stamp: event.Now(), Window: wid})
+		expectNone(t, out, 300*time.Millisecond)
+		b.Close()
 	}
 }
 
