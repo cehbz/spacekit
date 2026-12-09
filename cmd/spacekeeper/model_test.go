@@ -1523,7 +1523,7 @@ func TestModelSettledTitleReachesTheRecordOfAWindowNotReconciled(t *testing.T) {
 	renamed.settled = map[uint32]string{1: "one", 2: "zwei"}
 	b.Publish(current(renamed))
 	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1}) // reconciles window 1 only
-	awaitTitle(t, func() string { return recordTitle(t, st, 2) }, "zwei", "Current settled window 2 on zwei during window 1's reconcile")
+	awaitTitle(t, func() string { return recordTitle(t, st, 2) }, "zwei", "Current settled window 2 on zwei during window 1's reconciliation")
 }
 
 // Binding compares a fresh window's title as read, settled or not, and the
@@ -1543,7 +1543,7 @@ func TestModelBindingComparesTheTitleAsRead(t *testing.T) {
 
 	empty, back := lateLogin(12, 200)
 	back.windows[0].Title, back.all[0].Title = "(3) two", "(3) two"
-	back.windows[0].Frame = layout.Rect{X: 700, Y: 400, W: 200, H: 200} // its size, far from its target: the title reconciles
+	back.windows[0].Frame = layout.Rect{X: 700, Y: 400, W: 200, H: 200} // its size, far from its target: the title decides
 	b, out := restartModel(t, st, 8)
 	b.Publish(current(empty))
 	b.Publish(current(back))
