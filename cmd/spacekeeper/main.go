@@ -171,6 +171,9 @@ type snapshot struct {
 	// order maps a display UUID to all its spaces, fullscreen ones included,
 	// in Mission Control order: the order Ctrl+Arrow steps through.
 	order map[string][]uint64
+	// settled maps a window to its settled title: the latest non-empty title
+	// two consecutive reads of it agreed on. Stub: the screen sets none.
+	settled map[uint32]string
 }
 
 // windowManagerBundle is the system process whose windows (the Mission
@@ -400,6 +403,9 @@ func (s *snapshot) lists(wid uint32) bool {
 	return false
 }
 
+// settledTitle is the window's settled title, "" while none is.
+func (s *snapshot) settledTitle(wid uint32) string { return s.settled[wid] }
+
 // clone is a deep copy: the screen publishes Current by value.
 func (s *snapshot) clone() *snapshot {
 	c := &snapshot{
@@ -415,6 +421,10 @@ func (s *snapshot) clone() *snapshot {
 		fsWindow:  make(map[uint32]string, len(s.fsWindow)),
 		fsSpaceOf: make(map[uint32]uint64, len(s.fsSpaceOf)),
 		order:     make(map[string][]uint64, len(s.order)),
+		settled:   make(map[uint32]string, len(s.settled)),
+	}
+	for k, v := range s.settled {
+		c.settled[k] = v
 	}
 	for i, d := range s.displays {
 		c.displays[i] = layout.CurrentDisplay{UUID: d.UUID, Spaces: append([]layout.CurrentSpace(nil), d.Spaces...), Visible: d.Visible}

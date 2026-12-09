@@ -97,17 +97,21 @@ func decisionsOf(t *testing.T, out *bus.Subscription, n int) []arrangement.Decis
 	return ds
 }
 
-// settleTitles gives windows wids of p a second read that agrees with the
-// first, and waits until their records in the login session begun at session
-// hold those titles: a record keeps only a title two consecutive reads agreed
-// on.
+// settleTitles publishes p with windows wids' titles settled, as Current
+// does once two reads agree, and waits until their records in the login
+// session begun at session hold those titles: a record keeps only a settled
+// title.
 func settleTitles(t *testing.T, b *bus.Bus, st *store.Store, session time.Time, p *snapshot, wids ...uint32) {
 	t.Helper()
 	want := map[uint32]string{}
 	for _, l := range p.windows {
 		want[l.ID] = l.Title
 	}
-	b.Publish(current(p))
+	settled := p.clone()
+	for _, wid := range wids {
+		settled.settled[wid] = want[wid]
+	}
+	b.Publish(current(settled))
 	for _, wid := range wids {
 		b.Publish(WindowQuiet{Stamp: event.Now(), Window: wid})
 	}
@@ -1425,11 +1429,14 @@ func TestModelListingAnAppStopsPuttingItsWindowsBack(t *testing.T) {
 	}
 }
 
-// retitle publishes a read of twoWindows with window 1 titled title, and its
-// settle.
-func retitle(b *bus.Bus, title string) {
+// retitle publishes twoWindows with window 1 read as asRead and settled on
+// settled ("" for none), and its settle.
+func retitle(b *bus.Bus, asRead, settled string) {
 	p := twoWindows()
-	p.windows[0].Title, p.all[0].Title = title, title
+	p.windows[0].Title, p.all[0].Title = asRead, asRead
+	if settled != "" {
+		p.settled = map[uint32]string{1: settled}
+	}
 	b.Publish(current(p))
 	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1})
 }
@@ -1437,7 +1444,14 @@ func retitle(b *bus.Bus, title string) {
 // recordTitle is the title of the record bound to wid in this login session.
 func recordTitle(t *testing.T, st *store.Store, wid uint32) string {
 	t.Helper()
-	win, err := st.WindowByBinding(loginTime(), wid)
+	return titleIn(t, st, loginTime(), wid)
+}
+
+// titleIn is the title of the record bound to wid in the login session begun
+// at session.
+func titleIn(t *testing.T, st *store.Store, session time.Time, wid uint32) string {
+	t.Helper()
+	win, err := st.WindowByBinding(session, wid)
 	if err != nil || win == 0 {
 		t.Fatalf("no record bound to %d: %v", wid, err)
 	}
@@ -1448,27 +1462,90 @@ func recordTitle(t *testing.T, st *store.Store, wid uint32) string {
 	return r.Title
 }
 
-// A title reaches the record only once two consecutive reads agree on it.
-func TestModelTitleReachesTheRecordOnceTwoReadsAgree(t *testing.T) {
+// awaitTitle waits until title reports want.
+func awaitTitle(t *testing.T, title func() string, want, after string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for title() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("after %s the record's title is %q, want %q", after, title(), want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The record's title is the settled title Current publishes for its window,
+// never the title as read: reads Current hasn't settled leave it.
+func TestModelRecordTitleIsTheSettledTitleInCurrent(t *testing.T) {
 	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
-	b.Publish(current(twoWindows()))
+	start := twoWindows()
+	start.settled = map[uint32]string{1: "one", 2: "two"}
+	b.Publish(current(start))
 	decisionsOf(t, out, 2)
-	was := recordTitle(t, st, 1)
-	retitle(b, "A")
-	retitle(b, "B")
+	title := func() string { return recordTitle(t, st, 1) }
+	awaitTitle(t, title, "one", "startup settled on one")
+	retitle(b, "A", "one")
+	retitle(b, "B", "one")
 	time.Sleep(300 * time.Millisecond)
-	if got := recordTitle(t, st, 1); got != was {
-		t.Fatalf("after reads A, B the record's title is %q, want %q kept", got, was)
+	if got := title(); got != "one" {
+		t.Fatalf("after reads A, B with one still settled the record's title is %q, want one", got)
 	}
-	retitle(b, "B")
-	deadline := time.Now().Add(2 * time.Second)
-	for recordTitle(t, st, 1) != "B" {
-		if time.Now().After(deadline) {
-			t.Fatalf("after reads A, B, B the record's title is %q, want B", recordTitle(t, st, 1))
-		}
-		time.Sleep(20 * time.Millisecond)
+	retitle(b, "B", "B")
+	awaitTitle(t, title, "B", "Current settled on B")
+	retitle(b, "C", "B")
+	time.Sleep(300 * time.Millisecond)
+	if got := title(); got != "B" {
+		t.Fatalf("after a read of C with B settled the record's title is %q, want B", got)
+	}
+}
+
+// A new window's record has no title until Current settles one: a window
+// adopted on its first read is recorded untitled.
+func TestModelNewWindowsRecordHasNoTitleUntilCurrentSettlesOne(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(twoWindows())) // read once: nothing settled
+	decisionsOf(t, out, 2)
+	if got := recordTitle(t, st, 1); got != "" {
+		t.Fatalf("the new record's title is %q with nothing settled, want empty", got)
+	}
+	retitle(b, "one", "one")
+	awaitTitle(t, func() string { return recordTitle(t, st, 1) }, "one", "Current settled on one")
+}
+
+// Binding compares a fresh window's title as read, settled or not, and the
+// record keeps its settled title: a window back in a later login session,
+// read once as "(3) two", binds to the record titled two on that title, and
+// the record stays two.
+func TestModelBindingComparesTheTitleAsRead(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	_, first := lateLogin(2, 200)
+	first.settled = map[uint32]string{2: "two"}
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(first))
+	decisionsOf(t, out1, 1)
+	awaitTitle(t, func() string { return titleIn(t, st, day(7), 2) }, "two", "Current settled on two")
+	b1.Close()
+
+	empty, back := lateLogin(12, 200)
+	back.windows[0].Title, back.all[0].Title = "(3) two", "(3) two"
+	back.windows[0].Frame = layout.Rect{X: 700, Y: 400, W: 200, H: 200} // its size, far from its target: the title decides
+	b, out := restartModel(t, st, 8)
+	b.Publish(current(empty))
+	b.Publish(current(back))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	decideOf(t, out, 12)
+	was, _ := st.WindowByBinding(day(7), 2)
+	if now, _ := st.WindowByBinding(day(8), 12); was == 0 || now != was {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", now, was)
+	}
+	if got := titleIn(t, st, day(8), 12); got != "two" {
+		t.Fatalf("the bound record's title is %q, want its settled title two kept", got)
 	}
 }
 
@@ -1514,26 +1591,5 @@ func TestModelUndoKeepsABinding(t *testing.T) {
 	}
 	if now, _ := st.WindowByBinding(day(8), 12); now != was {
 		t.Fatalf("after undoing change %d window 12 is bound to record %d, want %d", bind, now, was)
-	}
-}
-
-// A new window's record gets its title only once two reads agree on it: a
-// window adopted on one read has an empty title until a second read agrees.
-func TestModelNewWindowsRecordGetsItsTitleOnceTwoReadsAgree(t *testing.T) {
-	pending(t)
-	st := tempStore(t)
-	b, out := startModelWith(t, st, displayGrace)
-	b.Publish(current(twoWindows()))
-	decisionsOf(t, out, 2)
-	if got := recordTitle(t, st, 1); got != "" {
-		t.Fatalf("after one read the new record's title is %q, want empty", got)
-	}
-	retitle(b, "one")
-	deadline := time.Now().Add(2 * time.Second)
-	for recordTitle(t, st, 1) != "one" {
-		if time.Now().After(deadline) {
-			t.Fatalf("after a second read agreeing on one the record's title is %q, want one", recordTitle(t, st, 1))
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }

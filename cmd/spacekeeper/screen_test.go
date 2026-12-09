@@ -637,3 +637,76 @@ func TestReadSpacesFillsVisibleFrames(t *testing.T) {
 		t.Fatalf("visible(D1) = %v, %v; want %v, true", got, ok, vis)
 	}
 }
+
+// titledReader is a session with window 1 of testPicture, whose next read
+// is answered by readTitled.
+func titledReader() *fakeReader {
+	return &fakeReader{pic: testPicture(), windows: map[uint32]layout.LiveWindow{}, spaces: map[uint32][]uint64{1: {100}}}
+}
+
+// readTitled reads window 1, at its frame, titled title: the read that
+// follows one of its events. It returns the Current the read publishes.
+func readTitled(t *testing.T, b *bus.Bus, r *fakeReader, out *bus.Subscription, title string) *snapshot {
+	t.Helper()
+	r.windows[1] = layout.LiveWindow{ID: 1, OwnerPID: 10, OwnerName: "A", Title: title, Frame: layout.Rect{X: 0, Y: 0, W: 100, H: 100}}
+	b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
+	return expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+}
+
+// A title settles once two consecutive reads of the window agree on it; a
+// read that disagrees leaves the earlier settled title.
+func TestScreenTitleSettlesWhenTwoConsecutiveReadsAgree(t *testing.T) {
+	pending(t)
+	r := titledReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readTitled(t, b, r, out, "one")
+	if got := readTitled(t, b, r, out, "one").settledTitle(1); got != "one" {
+		t.Fatalf("after reads one, one the settled title is %q, want one", got)
+	}
+	for _, title := range []string{"A", "B"} {
+		if got := readTitled(t, b, r, out, title).settledTitle(1); got != "one" {
+			t.Fatalf("after a read %s the settled title is %q, want one kept", title, got)
+		}
+	}
+	if got := readTitled(t, b, r, out, "B").settledTitle(1); got != "B" {
+		t.Fatalf("after reads A, B, B the settled title is %q, want B", got)
+	}
+}
+
+// The minute's full read is a read of every window: one that agrees with the
+// read that followed the window's last event settles its title, and Current
+// is published with it.
+func TestScreenValidationReadAgreeingWithTheLastReadSettlesTheTitle(t *testing.T) {
+	pending(t)
+	r := titledReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	if got := readTitled(t, b, r, out, "A").settledTitle(1); got == "A" {
+		t.Fatalf("after one read of A the settled title is %q, want it not settled", got)
+	}
+	r.pic.windows[0].Title = "A" // the full read: same space and frame, title A
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	if got := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current.settledTitle(1); got != "A" {
+		t.Fatalf("after the full read agreed on A the settled title is %q, want A", got)
+	}
+}
+
+// Current published again with no new read of a window settles nothing for
+// it: only reads count.
+func TestScreenRepublishingCurrentWithoutAReadSettlesNothing(t *testing.T) {
+	pending(t)
+	r := titledReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readTitled(t, b, r, out, "A")
+	for i := 0; i < 2; i++ {
+		b.Publish(event.SpaceSwitched{Stamp: event.Now()}) // rereads the spaces, not window 1
+		if got := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current.settledTitle(1); got == "A" {
+			t.Fatalf("Current republished %d time(s) after one read of A: settled title %q, want it not settled", i+1, got)
+		}
+	}
+	if got := readTitled(t, b, r, out, "A").settledTitle(1); got != "A" {
+		t.Fatalf("after a second read of A the settled title is %q, want A", got)
+	}
+}
