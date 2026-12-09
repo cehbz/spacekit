@@ -26,12 +26,13 @@ func runClock(ctx context.Context, b *bus.Bus, interval time.Duration) {
 
 // pruner trims Target's history and the stream every pruneEvery ticks.
 type pruner struct {
-	sub *bus.Subscription
-	st  *store.Store
+	sub  *bus.Subscription
+	st   *store.Store
+	keep int // windows kept per app past the cutoff
 }
 
-func newPruner(b *bus.Bus, st *store.Store) *pruner {
-	return &pruner{sub: b.Subscribe("pruner", Tick{}), st: st}
+func newPruner(b *bus.Bus, st *store.Store, keep int) *pruner {
+	return &pruner{sub: b.Subscribe("pruner", Tick{}), st: st, keep: keep}
 }
 
 func (p *pruner) run(ctx context.Context) {
@@ -48,7 +49,7 @@ func (p *pruner) run(ctx context.Context) {
 				continue
 			}
 			now := time.Now()
-			if n, err := p.st.Prune(now.Add(-retention), loginTime()); err != nil {
+			if n, err := p.st.Prune(now.Add(-retention), loginTime(), p.keep); err != nil {
 				log.Printf("prune failed: %v", err)
 			} else if n > 0 {
 				log.Printf("pruned %d placement version(s) older than %d days", n, int(retention.Hours()/24))

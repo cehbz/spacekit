@@ -41,6 +41,7 @@ const stepTimeout = 2 * time.Second
 
 type watchOptions struct {
 	interval time.Duration
+	config   config
 }
 
 // bindings are the window-server ids of the windows a look saw.
