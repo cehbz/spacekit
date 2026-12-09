@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cehbz/spacekit/internal/arrangement"
 	"github.com/cehbz/spacekit/internal/bus"
 	"github.com/cehbz/spacekit/internal/store"
 )
@@ -72,12 +73,69 @@ func TestLoginsFirstReconcileIsPendingUntilOneCompletes(t *testing.T) {
 	execSQL(t, db, `ALTER TABLE arrangement RENAME TO arrangement_gone`)
 	m.reconcile("startup", nil, false, nil) // records the login, then fails
 	execSQL(t, db, `ALTER TABLE arrangement_gone RENAME TO arrangement`)
-	if login, err := m.recordLogin(session, clock.now(), all); err != nil || !login {
-		t.Fatalf("after a failed first reconciliation recordLogin = %v, %v; want the login's first reconciliation", login, err)
+	if login, err := m.recordLogin(session, clock.now(), all); err != nil || !login.pending {
+		t.Fatalf("after a failed first reconciliation recordLogin = %+v, %v; want the login's first reconciliation", login, err)
 	}
 	m.reconcile("startup (retry)", nil, false, nil)
-	if login, err := m.recordLogin(session, clock.now(), all); err != nil || login {
-		t.Fatalf("after a completed reconciliation recordLogin = %v, %v; want a later reconciliation", login, err)
+	if login, err := m.recordLogin(session, clock.now(), all); err != nil || login.pending {
+		t.Fatalf("after a completed reconciliation recordLogin = %+v, %v; want a later reconciliation", login, err)
+	}
+}
+
+// An app with no window at the login's first reconciliation keeps the login's
+// new-window score up to store.PresentWithin after it, inclusive, and not past
+// it; an app with a window at it, and every app after an agent restart, gets
+// the other score; every app gets the login's score while the first
+// reconciliation is pending.
+func TestAtLoginHoldsForAnAbsentAppThroughPresentWithin(t *testing.T) {
+	first := time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)
+	a, b := store.App{Bundle: "a.app", Name: "A"}, store.App{Bundle: "b.app", Name: "B"}
+	l := &loginState{first: first, present: map[store.App]bool{a: true}}
+	for _, c := range []struct {
+		app  store.App
+		at   time.Duration
+		want bool
+	}{
+		{b, store.PresentWithin, true},
+		{b, store.PresentWithin + time.Nanosecond, false},
+		{a, time.Minute, false},
+	} {
+		if got := l.atLogin(c.app, first.Add(c.at)); got != c.want {
+			t.Errorf("atLogin(%s, first+%v) = %v, want %v", c.app.Name, c.at, got, c.want)
+		}
+	}
+	if !(&loginState{first: first, pending: true, present: map[store.App]bool{a: true}}).atLogin(a, first) {
+		t.Error("atLogin(A) in the pending first reconciliation = false, want true")
+	}
+	if (&loginState{}).atLogin(b, first.Add(time.Minute)) {
+		t.Error("atLogin(B) after an agent restart = true, want false")
+	}
+}
+
+// A retried first reconciliation replaces the apps with a window at it: B,
+// present at the failed attempt and gone at the retry, is absent.
+func TestRetriedFirstReconcileReplacesItsApps(t *testing.T) {
+	st, _ := faultyStore(t)
+	clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
+	m := idleModel(st, 7, clock)
+	session, all := m.session(), seenWindows(m.pic)
+	app := func(s arrangement.Seen) store.App { return store.App{Bundle: s.Bundle, Name: s.App} }
+	if _, err := m.recordLogin(session, clock.now(), all); err != nil {
+		t.Fatal(err)
+	}
+	var kept []arrangement.Seen
+	gone := app(all[0])
+	for _, s := range all {
+		if app(s) != gone {
+			kept = append(kept, s)
+		}
+	}
+	l, err := m.recordLogin(session, clock.now(), kept)
+	if err != nil || !l.pending {
+		t.Fatalf("retry: recordLogin = %+v, %v; want the pending first reconciliation", l, err)
+	}
+	if l.present[gone] || len(l.present) == 0 {
+		t.Fatalf("after the retry present = %v, want %v gone and the rest kept", l.present, gone)
 	}
 }
 
