@@ -32,9 +32,9 @@ func runAgent(ctx context.Context, b *bus.Bus, st *store.Store, o watchOptions, 
 	settler := newSettler(b, windowSettle, displaySettle)
 	sc := newScreen(b, d.reader, d.onMain)
 	sc.send = d.send
-	model := newModel(b, st)
+	model := newModel(b, st, o.config)
 	putter := newPutter(b, d.orders, d.onMain)
-	pruner := newPruner(b, st)
+	pruner := newPruner(b, st, o.config.Keep)
 	var wg sync.WaitGroup
 	start := func(f func(context.Context)) {
 		wg.Add(1)
@@ -58,6 +58,11 @@ func watchCmd(o watchOptions) error {
 	} else {
 		log.Printf("login session began %s (boot time, no console entry)", t.Format("2006-01-02 15:04:05"))
 	}
+	cfg, err := readConfig(filepath.Join(dataDir(), "config.toml"))
+	if err != nil {
+		return err
+	}
+	o.config = cfg
 	st, err := store.Open(filepath.Join(dataDir(), "spacekeeper.db"))
 	if err != nil {
 		return err

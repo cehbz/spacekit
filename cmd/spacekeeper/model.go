@@ -29,6 +29,7 @@ type model struct {
 	b              *bus.Bus
 	sub            *bus.Subscription
 	st             *store.Store
+	cfg            config
 	session        func() time.Time // the login session's start; tests substitute
 	pic            *snapshot
 	hold           struct{ locked, asleep, poweringOff, display, putting bool }
@@ -52,8 +53,8 @@ type pendingDecide struct {
 }
 
 // newModel subscribes at once.
-func newModel(b *bus.Bus, st *store.Store) *model {
-	return &model{b: b, st: st, session: loginTime, grace: displayGrace, putGrace: putGrace,
+func newModel(b *bus.Bus, st *store.Store, cfg config) *model {
+	return &model{b: b, st: st, cfg: cfg, session: loginTime, grace: displayGrace, putGrace: putGrace,
 		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, PutEnded{}, Tick{},
 			event.SessionLocked{}, event.SessionUnlocked{}, event.ScreensSlept{}, event.ScreensWoke{},
 			event.SystemSleeping{}, event.SystemWoke{}, event.PoweringOff{})}
@@ -348,7 +349,7 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, recorded
 	for _, l := range m.pic.all {
 		live[l.ID] = true
 	}
-	pairs := arrangement.Bind(fresh, stored, session.Unix(), live)
+	pairs := arrangement.Bind(fresh, stored, session.Unix(), false, live, arrangement.DefaultParams())
 	if len(pairs) == 0 {
 		return recorded, nil, nil
 	}

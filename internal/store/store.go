@@ -455,7 +455,11 @@ func (s *Store) RefreshTitles(session time.Time, seen []arrangement.Seen) error 
 }
 
 // Stored returns every window as a binding candidate, with its latest
-// binding and, when it has one, its open placement in the arrangement.
+// binding, the logins it missed (the login sessions after its latest binding
+// in which a window of its app was bound) and, when it has one, its open
+// placement in the arrangement.
+//
+// Stub: Missed is left 0.
 func (s *Store) Stored(arr int64) ([]arrangement.Stored, error) {
 	rows, err := s.db.Query(`
 		SELECT w.id, a.bundle, a.name, w.title,
@@ -487,6 +491,22 @@ func (s *Store) Stored(arr int64) ([]arrangement.Stored, error) {
 	}
 	return out, rows.Err()
 }
+
+// App is an owner of windows, known by its bundle id, or by its name when it
+// has none.
+type App struct{ Bundle, Name string }
+
+// RecordLogin records the apps that had a window at a login's first decide.
+// A login session is recorded once per app however often it is recorded.
+//
+// Stub: records nothing.
+func (s *Store) RecordLogin(session time.Time, apps []App) error { return nil }
+
+// Managed reports whether an app has had windows at two or more logins. The
+// config file's unmanaged list is the agent's to apply.
+//
+// Stub: no app is managed.
+func (s *Store) Managed(a App) (bool, error) { return false, nil }
 
 // Bound pairs a stored window with the fresh window that recreates it.
 type Bound struct {
@@ -704,12 +724,15 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 	return reverted, skipped, tx.Commit()
 }
 
-// Prune deletes history older than the cutoff: windows last bound in a login
-// session that began before it and not bound in the current login session,
-// closed placement versions whose closing change predates it, the events of
-// changes that old, and changes nothing refers to any more.
-// It returns the number of closed placement versions deleted.
-func (s *Store) Prune(cutoff, session time.Time) (int, error) {
+// Prune deletes history older than the cutoff: windows last bound before it
+// whose app has keep windows bound more recently, never a window bound in the
+// current login session; closed placement versions whose closing change
+// predates it, the events of changes that old, and changes nothing refers to
+// any more. It returns the number of closed placement versions deleted.
+//
+// Stub: windows are deleted as before, every one last bound before the
+// cutoff; keep is ignored.
+func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err

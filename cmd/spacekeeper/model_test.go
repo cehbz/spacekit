@@ -13,13 +13,39 @@ import (
 	"github.com/cehbz/spacekit/internal/store"
 )
 
+// tempStore is a temporary store in which every app the fixtures use is
+// managed.
 func tempStore(t *testing.T) *store.Store {
+	st := bareStore(t)
+	manage(t, st, fixtureApps...)
+	return st
+}
+
+// bareStore is a temporary store with no logins recorded: every app is new.
+func bareStore(t *testing.T) *store.Store {
 	st, err := store.Open(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
 	return st
+}
+
+// fixtureApps are the apps of the fixtures' windows.
+var fixtureApps = []store.App{
+	{Name: "A"}, {Bundle: "b.app", Name: "B"}, {Name: "C"}, {Bundle: "t.app", Name: "T"},
+	{Bundle: "com.google.Chrome", Name: "Google Chrome"}, {Bundle: "jp.naver.line.mac", Name: "LINE"},
+}
+
+// manage records two logins, before any the tests run, for each app: they
+// are managed.
+func manage(t *testing.T, st *store.Store, apps ...store.App) {
+	t.Helper()
+	for _, day := range []int{1, 2} {
+		if err := st.RecordLogin(time.Date(2026, 11, day, 7, 0, 0, 0, time.UTC), apps); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // twoWindows: window 1 on the shown space s1, window 2 on hidden s2.
@@ -38,7 +64,7 @@ func startModelWith(t *testing.T, st *store.Store, grace time.Duration) (*bus.Bu
 func startModelGraces(t *testing.T, st *store.Store, grace, pg time.Duration) (*bus.Bus, *bus.Subscription) {
 	b := bus.New()
 	out := b.Subscribe("t", TargetChanged{}, PutWanted{})
-	m := newModel(b, st)
+	m := newModel(b, st, defaultConfig())
 	m.grace, m.putGrace = grace, pg
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -68,6 +94,44 @@ func decisionsOf(t *testing.T, out *bus.Subscription, n int) []arrangement.Decis
 		}
 	}
 	return ds
+}
+
+// settleTitles gives windows wids of p a second read that agrees with the
+// first, and waits until their records in the login session begun at session
+// hold those titles: a record keeps only a title two consecutive reads agreed
+// on.
+func settleTitles(t *testing.T, b *bus.Bus, st *store.Store, session time.Time, p *snapshot, wids ...uint32) {
+	t.Helper()
+	want := map[uint32]string{}
+	for _, l := range p.windows {
+		want[l.ID] = l.Title
+	}
+	b.Publish(current(p))
+	for _, wid := range wids {
+		b.Publish(WindowQuiet{Stamp: event.Now(), Window: wid})
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for _, wid := range wids {
+		for {
+			win, err := st.WindowByBinding(session, wid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if win != 0 {
+				r, err := st.Window(win)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.Title == want[wid] {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("window %d's record never took its title %q", wid, want[wid])
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 }
 
 func TestModelStartupAdoptsCurrent(t *testing.T) {
@@ -385,16 +449,17 @@ func TestModelLoginBindsByEvidenceAndPuts(t *testing.T) {
 	st := tempStore(t)
 	b := bus.New()
 	out := b.Subscribe("t", TargetChanged{}, PutWanted{})
-	m := newModel(b, st)
+	m := newModel(b, st, defaultConfig())
 	m.session = func() time.Time { return time.Date(2026, 11, 7, 7, 0, 0, 0, time.UTC) }
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go m.run(ctx)
 	b.Publish(current(twoWindows()))
 	decisionsOf(t, out, 2)
+	settleTitles(t, b, st, m.session(), twoWindows(), 1, 2)
 	cancel()
 
-	m2 := newModel(b, st)
+	m2 := newModel(b, st, defaultConfig())
 	m2.session = func() time.Time { return time.Date(2026, 11, 8, 7, 0, 0, 0, time.UTC) }
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	t.Cleanup(cancel2)
@@ -492,11 +557,16 @@ func TestModelStartupDropsEarlierCause(t *testing.T) {
 }
 
 // restartModel runs a model on st for the login session begun at that day of
-// November 2026, on its own bus.
+// November 2026, on its own bus, with the default config.
 func restartModel(t *testing.T, st *store.Store, day int) (*bus.Bus, *bus.Subscription) {
+	return restartModelWith(t, st, day, defaultConfig())
+}
+
+// restartModelWith is restartModel with the config cfg.
+func restartModelWith(t *testing.T, st *store.Store, day int, cfg config) (*bus.Bus, *bus.Subscription) {
 	b := bus.New()
 	out := b.Subscribe("t", TargetChanged{}, PutWanted{})
-	m := newModel(b, st)
+	m := newModel(b, st, cfg)
 	m.session = func() time.Time { return time.Date(2026, 11, day, 7, 0, 0, 0, time.UTC) }
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -520,17 +590,18 @@ func TestModelWindowQuietBindsAgainstRivals(t *testing.T) {
 			b1, out1 := restartModel(t, st, 7)
 			b1.Publish(current(twoWindows())) // records window 2: B | two on s2
 			decisionsOf(t, out1, 2)
+			settleTitles(t, b1, st, time.Date(2026, 11, 7, 7, 0, 0, 0, time.UTC), twoWindows(), 2)
 
 			b, out := restartModel(t, st, 8)
 			empty := testPicture()
 			empty.windows, empty.winSpace, empty.all = nil, map[uint32]uint64{}, nil
 			b.Publish(current(empty))
 			after := testPicture()
-			after.windows = []layout.LiveWindow{{ID: 12, OwnerPID: 21, OwnerName: "B", BundleID: "b.app", Title: "two", Frame: layout.Rect{X: 300, Y: 300, W: 50, H: 50}}}
+			after.windows = []layout.LiveWindow{{ID: 12, OwnerPID: 21, OwnerName: "B", BundleID: "b.app", Title: "two", Frame: layout.Rect{X: 300, Y: 300, W: 200, H: 200}}}
 			after.winSpace = map[uint32]uint64{12: 100}
 			after.all = []layout.ListedWindow{{ID: 12, OwnerName: "B"}}
 			if c.rival {
-				after.windows = append(after.windows, layout.LiveWindow{ID: 14, OwnerPID: 22, OwnerName: "B", BundleID: "b.app", Title: "two", Frame: layout.Rect{X: 300, Y: 300, W: 50, H: 50}})
+				after.windows = append(after.windows, layout.LiveWindow{ID: 14, OwnerPID: 22, OwnerName: "B", BundleID: "b.app", Title: "two", Frame: layout.Rect{X: 300, Y: 300, W: 200, H: 200}})
 				after.winSpace[14] = 100
 				after.all = append(after.all, layout.ListedWindow{ID: 14, OwnerName: "B"})
 			}
@@ -603,13 +674,14 @@ func TestModelLaptopLoginBindsDualOnlyRecordAndDualReturnPutsItBack(t *testing.T
 	st := tempStore(t)
 	b := bus.New()
 	out := b.Subscribe("t", TargetChanged{}, PutWanted{})
-	m := newModel(b, st)
+	m := newModel(b, st, defaultConfig())
 	m.session = func() time.Time { return time.Date(2026, 11, 7, 7, 0, 0, 0, time.UTC) }
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go m.run(ctx)
 	b.Publish(current(dualPicture()))
 	decisionsOf(t, out, 2) // startup adopts windows 1 and 2
+	settleTitles(t, b, st, m.session(), dualPicture(), 2)
 	cancel()
 	var chrome int64
 	rs, err := st.Recorded(mustArr(t, st, "D1,D2"), m.session())
@@ -625,7 +697,7 @@ func TestModelLaptopLoginBindsDualOnlyRecordAndDualReturnPutsItBack(t *testing.T
 		t.Fatal("Chrome has no record after login session 1")
 	}
 
-	m2 := newModel(b, st)
+	m2 := newModel(b, st, defaultConfig())
 	m2.session = func() time.Time { return time.Date(2026, 11, 8, 7, 0, 0, 0, time.UTC) }
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	t.Cleanup(cancel2)
@@ -819,6 +891,7 @@ func fullscreenLogin(t *testing.T, st *store.Store, after *snapshot) (*bus.Bus, 
 	b1, out1 := restartModel(t, st, 7)
 	b1.Publish(current(withFullscreen(twoWindows(), 3, "three")))
 	decisionsOf(t, out1, 3)
+	settleTitles(t, b1, st, time.Date(2026, 11, 7, 7, 0, 0, 0, time.UTC), withFullscreen(twoWindows(), 3, "three"), 3)
 	b1.Close()
 	b2, out2 := restartModel(t, st, 8)
 	b2.Publish(current(after))
@@ -1019,37 +1092,38 @@ func withLine(p *snapshot, w layout.LiveWindow) *snapshot {
 }
 
 // A put attempt belongs to the binding it was tried on. In a later login
-// session LINE's login dialog binds to the record of LINE's main window, is
-// put, and the put fails. The dialog closes and the main window appears
-// under another new id, off its target: it binds to the same record and is
-// put, whatever the dialog's put did.
+// session LINE's main window comes back under a new id off its target, binds
+// to its record, is put, and the put fails. It closes and appears again under
+// another new id, off its target: it binds to the same record and is put,
+// whatever the earlier binding's put did.
 func TestModelAWindowNewlyBoundIsPutWhateverAnEarlierBindingTried(t *testing.T) {
 	st := tempStore(t)
 	main := layout.Rect{X: 500, Y: 100, W: 400, H: 600}
 	b1, out1 := restartModel(t, st, 7)
 	b1.Publish(current(withLine(testPicture(), lineWindow(2, "LINE", main))))
 	decisionsOf(t, out1, 2) // adopts window 1 and LINE
+	settleTitles(t, b1, st, time.Date(2026, 11, 7, 7, 0, 0, 0, time.UTC), withLine(testPicture(), lineWindow(2, "LINE", main)), 2)
 	b1.Close()
 
 	b, out := restartModel(t, st, 8)
-	dialog := withLine(testPicture(), lineWindow(12, "", layout.Rect{X: 300, Y: 300, W: 300, H: 200}))
-	b.Publish(current(dialog))
+	first := withLine(testPicture(), lineWindow(12, "LINE", layout.Rect{X: 300, Y: 300, W: 400, H: 600}))
+	b.Publish(current(first))
 	if ds, put := decideOf(t, out, 12); len(ds) == 0 || ds[len(ds)-1].Kind != arrangement.Put || put == nil {
-		t.Fatalf("login dialog 12: %v, put wanted %v; want it bound and put", kindsOf(ds), put != nil)
+		t.Fatalf("window 12: %v, put wanted %v; want it bound and put", kindsOf(ds), put != nil)
 	}
 	b.Publish(PutEnded{Stamp: event.Now()}) // the put did not take: Current unchanged
 	if ds, _ := decideOf(t, out, 12); len(ds) != 1 || ds[0].Kind != arrangement.Failed {
-		t.Fatalf("after the dialog's put: %v, want a failed put", kindsOf(ds))
+		t.Fatalf("after window 12's put: %v, want a failed put", kindsOf(ds))
 	}
 
 	after := withLine(testPicture(), lineWindow(22, "LINE", layout.Rect{X: 700, Y: 200, W: 400, H: 600}))
-	b.Publish(current(after)) // the dialog is gone from the window list
+	b.Publish(current(after)) // window 12 is gone from the window list
 	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 22})
 	ds, put := decideOf(t, out, 22)
 	putOrdered := false
 	for _, d := range ds {
 		if d.Kind == arrangement.Failed {
-			t.Fatalf("window 22: %v, want a put, not a failed put carried over from the dialog's binding", kindsOf(ds))
+			t.Fatalf("window 22: %v, want a put, not a failed put carried over from window 12's binding", kindsOf(ds))
 		}
 		putOrdered = putOrdered || d.Kind == arrangement.Put
 	}
@@ -1060,5 +1134,288 @@ func TestModelAWindowNewlyBoundIsPutWhateverAnEarlierBindingTried(t *testing.T) 
 	}
 	if !putOrdered {
 		t.Fatalf("window 22: %v, put wanted %v; want a put to the main window's target", kindsOf(ds), put != nil)
+	}
+}
+
+// relogged is twoWindows in a later login session: window 1 back as 11 and
+// window 2 as 12, each at its frame but on the other's space.
+func relogged() *snapshot {
+	p := twoWindows()
+	p.windows[0].ID, p.windows[1].ID = 11, 12
+	p.winSpace = map[uint32]uint64{11: 200, 12: 100}
+	p.all = []layout.ListedWindow{{ID: 11, OwnerName: "A", Title: "one"}, {ID: 12, OwnerName: "B", Title: "two"}}
+	return p
+}
+
+// untilPut collects the decisions per window until a PutWanted arrives.
+func untilPut(t *testing.T, out *bus.Subscription) (map[uint32][]arrangement.Kind, PutWanted) {
+	t.Helper()
+	kinds := map[uint32][]arrangement.Kind{}
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case e := <-out.C():
+			switch e := e.(type) {
+			case TargetChanged:
+				for _, d := range e.Decisions {
+					kinds[d.Seen.Binding] = append(kinds[d.Seen.Binding], d.Kind)
+				}
+			case PutWanted:
+				return kinds, e
+			}
+		case <-deadline:
+			t.Fatalf("no PutWanted; decisions %v", kinds)
+		}
+	}
+}
+
+// recordedWindows is how many windows the store holds.
+func recordedWindows(t *testing.T, st *store.Store) int {
+	t.Helper()
+	stored, err := st.Stored(mustArr(t, st, "D1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(stored)
+}
+
+// A new app's window is not adopted at the first login's first decide: no
+// record and no decision.
+func TestModelNewAppsWindowIsNotAdopted(t *testing.T) {
+	pending(t)
+	st := bareStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(twoWindows()))
+	expectNone(t, out, 300*time.Millisecond)
+	if n := recordedWindows(t, st); n != 0 {
+		t.Fatalf("%d windows recorded, want none", n)
+	}
+}
+
+// An app present at two logins' first decides is managed from the second:
+// its window is adopted at the second login, and bound and put at the third.
+func TestModelAppPresentAtTwoLoginsIsManagedFromTheSecond(t *testing.T) {
+	pending(t)
+	st := bareStore(t)
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(twoWindows()))
+	expectNone(t, out1, 300*time.Millisecond)
+	b1.Close()
+
+	b2, out2 := restartModel(t, st, 8)
+	b2.Publish(current(twoWindows()))
+	for _, d := range decisionsOf(t, out2, 2) {
+		if d.Kind != arrangement.Adopt {
+			t.Fatalf("second login: %v for window %d, want adopt", d.Kind, d.Seen.Binding)
+		}
+	}
+	settleTitles(t, b2, st, time.Date(2026, 11, 8, 7, 0, 0, 0, time.UTC), twoWindows(), 1, 2)
+	b2.Close()
+
+	b3, out3 := restartModel(t, st, 9)
+	b3.Publish(current(relogged()))
+	kinds, put := untilPut(t, out3)
+	wanted := map[uint32]bool{}
+	for _, d := range put.Decisions {
+		wanted[d.Seen.Binding] = true
+	}
+	for _, wid := range []uint32{11, 12} {
+		if ks := kinds[wid]; len(ks) != 1 || ks[0] != arrangement.Put || !wanted[wid] {
+			t.Fatalf("third login, window %d: %v, put wanted %v; want bound and put", wid, ks, wanted[wid])
+		}
+	}
+}
+
+// An agent restart within a login session is not a login: the app's window,
+// seen at two startups of one login session, is managed only at the next.
+func TestModelAgentRestartIsNotALogin(t *testing.T) {
+	pending(t)
+	st := bareStore(t)
+	for i := 0; i < 2; i++ {
+		b, out := restartModel(t, st, 7)
+		b.Publish(current(twoWindows()))
+		expectNone(t, out, 300*time.Millisecond)
+		b.Close()
+	}
+	b, out := restartModel(t, st, 8)
+	b.Publish(current(twoWindows()))
+	for _, d := range decisionsOf(t, out, 2) {
+		if d.Kind != arrangement.Adopt {
+			t.Fatalf("second login: %v for window %d, want adopt", d.Kind, d.Seen.Binding)
+		}
+	}
+}
+
+// An app on the config's unmanaged list, by bundle id or, without one, by
+// name, stays unmanaged after two logins; an unlisted app is managed.
+func TestModelListedAppStaysUnmanaged(t *testing.T) {
+	pending(t)
+	st := bareStore(t)
+	cfg := defaultConfig()
+	cfg.Unmanaged = []string{"b.app", "A"}
+	pic := func() *snapshot {
+		p := twoWindows()
+		p.windows = append(p.windows, layout.LiveWindow{ID: 3, OwnerPID: 12, OwnerName: "C", Title: "three", Frame: layout.Rect{X: 5, Y: 5, W: 60, H: 60}})
+		p.winSpace[3] = 100
+		p.all = append(p.all, layout.ListedWindow{ID: 3, OwnerName: "C", Title: "three"})
+		return p
+	}
+	b1, out1 := restartModelWith(t, st, 7, cfg)
+	b1.Publish(current(pic()))
+	expectNone(t, out1, 300*time.Millisecond)
+	b1.Close()
+	b, out := restartModelWith(t, st, 8, cfg)
+	b.Publish(current(pic()))
+	ds := decisionsOf(t, out, 1)
+	if len(ds) != 1 || ds[0].Kind != arrangement.Adopt || ds[0].Seen.Binding != 3 {
+		t.Fatalf("second login: %+v, want only C's window 3 adopted", ds)
+	}
+	expectNone(t, out, 300*time.Millisecond)
+}
+
+// Listing a managed app stops managing its windows: after a restart with it
+// listed, a display change that displaces its window does not put it back.
+func TestModelListingAnAppStopsPuttingItsWindowsBack(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(twoWindows()))
+	decisionsOf(t, out1, 2)
+	b1.Close()
+	cfg := defaultConfig()
+	cfg.Unmanaged = []string{"b.app"}
+	b, out := restartModelWith(t, st, 7, cfg)
+	b.Publish(current(twoWindows()))
+	expectNone(t, out, 200*time.Millisecond) // everything at its target
+	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+	displaced := twoWindows()
+	displaced.windows[0].Frame.X = 400                                     // A's window 1, managed
+	displaced.windows[1].Frame = layout.Rect{X: 10, Y: 10, W: 100, H: 100} // B's window 2, now listed
+	b.Publish(current(displaced))
+	b.Publish(DisplayQuiet{Stamp: event.Now()})
+	kinds, put := untilPut(t, out)
+	if ks := kinds[2]; len(ks) != 0 {
+		t.Fatalf("listed B's window 2: %v, want no decision", ks)
+	}
+	for _, d := range put.Decisions {
+		if d.Seen.Binding == 2 {
+			t.Fatalf("put wanted for listed B's window 2: %+v", put.Decisions)
+		}
+	}
+	if ks := kinds[1]; len(ks) != 2 || ks[0] != arrangement.Dirty || ks[1] != arrangement.Put {
+		t.Fatalf("managed A's window 1: %v, want dirty and put", ks)
+	}
+}
+
+// retitle publishes a read of twoWindows with window 1 titled title, and its
+// settle.
+func retitle(b *bus.Bus, title string) {
+	p := twoWindows()
+	p.windows[0].Title, p.all[0].Title = title, title
+	b.Publish(current(p))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1})
+}
+
+// recordTitle is the title of the record bound to wid in this login session.
+func recordTitle(t *testing.T, st *store.Store, wid uint32) string {
+	t.Helper()
+	win, err := st.WindowByBinding(loginTime(), wid)
+	if err != nil || win == 0 {
+		t.Fatalf("no record bound to %d: %v", wid, err)
+	}
+	r, err := st.Window(win)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Title
+}
+
+// A title reaches the record only once two consecutive reads agree on it.
+func TestModelTitleReachesTheRecordOnceTwoReadsAgree(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(twoWindows()))
+	decisionsOf(t, out, 2)
+	was := recordTitle(t, st, 1)
+	retitle(b, "A")
+	retitle(b, "B")
+	time.Sleep(300 * time.Millisecond)
+	if got := recordTitle(t, st, 1); got != was {
+		t.Fatalf("after reads A, B the record's title is %q, want %q kept", got, was)
+	}
+	retitle(b, "B")
+	deadline := time.Now().Add(2 * time.Second)
+	for recordTitle(t, st, 1) != "B" {
+		if time.Now().After(deadline) {
+			t.Fatalf("after reads A, B, B the record's title is %q, want B", recordTitle(t, st, 1))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// undo doesn't undo a binding: after undoing the change that bound a window,
+// the window keeps its binding.
+func TestModelUndoKeepsABinding(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(twoWindows()))
+	decisionsOf(t, out1, 2)
+	settleTitles(t, b1, st, time.Date(2026, 11, 7, 7, 0, 0, 0, time.UTC), twoWindows(), 1, 2)
+	b1.Close()
+	b, out := restartModel(t, st, 8)
+	back := twoWindows()
+	back.windows[0].ID, back.windows[1].ID = 11, 12
+	back.winSpace = map[uint32]uint64{11: 100, 12: 200}
+	back.all = []layout.ListedWindow{{ID: 11, OwnerName: "A", Title: "one"}, {ID: 12, OwnerName: "B", Title: "two"}}
+	b.Publish(current(back))
+	decisionsOf(t, out, 2) // bound at their targets: clean
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	was, _ := st.WindowByBinding(day(7), 2)
+	if now, _ := st.WindowByBinding(day(8), 12); was == 0 || now != was {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", now, was)
+	}
+	entries, err := st.Journal(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bind int64
+	for _, e := range entries {
+		for _, ev := range e.Events {
+			if ev.Kind == "bound" {
+				bind = e.ID
+			}
+		}
+	}
+	if bind == 0 {
+		t.Fatalf("no binding change in the journal: %+v", entries)
+	}
+	if _, _, err := st.Undo(bind, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := st.WindowByBinding(day(8), 12); now != was {
+		t.Fatalf("after undoing change %d window 12 is bound to record %d, want %d", bind, now, was)
+	}
+}
+
+// A new window's record gets its title only once two reads agree on it: a
+// window adopted on one read has an empty title until a second read agrees.
+func TestModelNewWindowsRecordGetsItsTitleOnceTwoReadsAgree(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(twoWindows()))
+	decisionsOf(t, out, 2)
+	if got := recordTitle(t, st, 1); got != "" {
+		t.Fatalf("after one read the new record's title is %q, want empty", got)
+	}
+	retitle(b, "one")
+	deadline := time.Now().Add(2 * time.Second)
+	for recordTitle(t, st, 1) != "one" {
+		if time.Now().After(deadline) {
+			t.Fatalf("after a second read agreeing on one the record's title is %q, want one", recordTitle(t, st, 1))
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

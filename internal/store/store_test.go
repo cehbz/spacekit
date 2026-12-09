@@ -654,7 +654,8 @@ func TestPruneDropsOldHistoryAndKeepsWhatIsCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := s.Prune(t0.Add(-90*24*time.Hour), session)
+	// keep 1: the long-gone window's app has one window bound more recently.
+	n, err := s.Prune(t0.Add(-90*24*time.Hour), session, 1)
 	if err != nil || n != 1 {
 		t.Fatalf("Prune = %d, %v; want the one closed stale version", n, err)
 	}
@@ -673,7 +674,7 @@ func TestPruneDropsOldHistoryAndKeepsWhatIsCurrent(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM event`); n != 0 {
 		t.Fatalf("events of pruned changes are deleted: %d", n)
 	}
-	if again, _ := s.Prune(t0.Add(-90*24*time.Hour), session); again != 0 {
+	if again, _ := s.Prune(t0.Add(-90*24*time.Hour), session, 1); again != 0 {
 		t.Fatalf("a second prune finds nothing: %d", again)
 	}
 }
@@ -1102,5 +1103,154 @@ func TestRefreshTitlesKeepsTheTitleOfAWindowNowUntitled(t *testing.T) {
 	var title string
 	if err := s.db.QueryRow(`SELECT title FROM window WHERE id = ?`, r.Window).Scan(&title); err != nil || title != "LINE" {
 		t.Fatalf("title = %q, %v", title, err)
+	}
+}
+
+// boundIn records a new window of app bundle, bound as wid in login session
+// in, first seen at that session's start, and returns its id.
+func boundIn(t *testing.T, s *Store, arr int64, bundle string, in time.Time, wid uint32) int64 {
+	t.Helper()
+	w := seen(wid, "S1", full)
+	w.Bundle, w.App = bundle, bundle
+	if err := s.Apply(arr, in, in, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: w}}); err != nil {
+		t.Fatal(err)
+	}
+	win, err := s.WindowByBinding(in, wid)
+	if err != nil || win == 0 {
+		t.Fatalf("window %d not recorded: %v", wid, err)
+	}
+	return win
+}
+
+func windowsOf(t *testing.T, s *Store, bundle string) map[int64]bool {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT w.id FROM window w JOIN app a ON a.id = w.app_id WHERE a.bundle = ?`, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = true
+	}
+	return out
+}
+
+// Past the cutoff a window is deleted once its app has N windows bound more
+// recently: an app keeps its N most recently bound windows however old.
+func TestPruneKeepsEachAppsNMostRecentlyBoundWindows(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	cutoff := t0.Add(-90 * 24 * time.Hour)
+	day := func(d int) time.Time { return session.Add(time.Duration(d) * 24 * time.Hour) }
+	var many []int64 // twelve windows, all last bound before the cutoff, oldest first
+	for i := 0; i < 12; i++ {
+		many = append(many, boundIn(t, s, arr, "many.app", day(-200+i), uint32(100+i)))
+	}
+	var old []int64 // three windows bound before the cutoff, nine after
+	for i := 0; i < 3; i++ {
+		old = append(old, boundIn(t, s, arr, "mixed.app", day(-150+i), uint32(200+i)))
+	}
+	for i := 0; i < 9; i++ {
+		boundIn(t, s, arr, "mixed.app", day(-30+i), uint32(300+i))
+	}
+	for i := 0; i < 3; i++ { // three windows, all before the cutoff
+		boundIn(t, s, arr, "few.app", day(-120+i), uint32(400+i))
+	}
+	if _, err := s.Prune(cutoff, session, 9); err != nil {
+		t.Fatal(err)
+	}
+	kept := windowsOf(t, s, "many.app")
+	if len(kept) != 9 {
+		t.Fatalf("many.app keeps %d windows, want its 9 most recently bound", len(kept))
+	}
+	for _, win := range many[:3] {
+		if kept[win] {
+			t.Fatalf("many.app kept window %d, one of its 3 least recently bound", win)
+		}
+	}
+	kept = windowsOf(t, s, "mixed.app")
+	if len(kept) != 9 {
+		t.Fatalf("mixed.app keeps %d windows, want the 9 bound after the cutoff", len(kept))
+	}
+	for _, win := range old {
+		if kept[win] {
+			t.Fatalf("mixed.app kept window %d, bound before the cutoff with 9 bound since", win)
+		}
+	}
+	if n := len(windowsOf(t, s, "few.app")); n != 3 {
+		t.Fatalf("few.app keeps %d windows, want all 3", n)
+	}
+}
+
+// A window bound in the current login session is never deleted, even when
+// the session began before the cutoff and its app has more than N windows
+// bound in it.
+func TestPruneNeverDeletesAWindowBoundInTheCurrentLoginSession(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	cutoff := t0.Add(-90 * 24 * time.Hour)
+	current := cutoff.Add(-10 * 24 * time.Hour) // a login session older than the cutoff
+	for i := 0; i < 12; i++ {
+		boundIn(t, s, arr, "busy.app", current, uint32(100+i))
+	}
+	if _, err := s.Prune(cutoff, current, 9); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(windowsOf(t, s, "busy.app")); n != 12 {
+		t.Fatalf("busy.app keeps %d windows, want all 12 bound in the current login session", n)
+	}
+}
+
+// Missed counts the logins after a window's latest binding in which its app
+// had a bound window, not every login.
+func TestStoredMissedCountsOnlyLoginsInWhichItsAppWasBound(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	day := func(d int) time.Time { return session.Add(time.Duration(d) * 24 * time.Hour) }
+	win := boundIn(t, s, arr, "com.example", day(1), 1)
+	boundIn(t, s, arr, "other.app", day(2), 2) // its app absent in login 2
+	boundIn(t, s, arr, "com.example", day(3), 3)
+	boundIn(t, s, arr, "other.app", day(4), 4) // and in login 4
+	boundIn(t, s, arr, "com.example", day(5), 5)
+	st, err := s.Stored(arr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range st {
+		if o.Window == win {
+			if o.Missed != 2 {
+				t.Fatalf("Missed = %d, want 2: logins 3 and 5", o.Missed)
+			}
+			return
+		}
+	}
+	t.Fatalf("window %d not among the stored windows", win)
+}
+
+// An app's logins are recorded, and an app is managed once it has two.
+func TestAppIsManagedAfterTwoLogins(t *testing.T) {
+	pending(t)
+	s := open(t)
+	twice := App{Bundle: "com.example", Name: "Example"}
+	once := App{Name: "term"}
+	if err := s.RecordLogin(session, []App{twice, once}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordLogin(session.Add(24*time.Hour), []App{twice}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.Managed(twice); err != nil || !m {
+		t.Fatalf("Managed(two logins) = %v, %v; want managed", m, err)
+	}
+	if m, err := s.Managed(once); err != nil || m {
+		t.Fatalf("Managed(one login) = %v, %v; want unmanaged", m, err)
 	}
 }

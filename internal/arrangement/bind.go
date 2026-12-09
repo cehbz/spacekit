@@ -13,7 +13,41 @@ type Stored struct {
 	Placed  bool   // has an open placement in the arrangement being decided
 	Session int64  // login session (start, unix seconds) of its latest binding; 0 if it has none
 	Binding uint32 // window-server id in that login session
+	Missed  int    // logins since its latest binding in which its app had a bound window
 }
+
+// Curve is a piecewise-linear log-likelihood ratio over a distance in
+// points: Points sorted by distance, flat beyond either end.
+type Curve []CurvePoint
+
+// CurvePoint is one knot of a Curve: the ratio's natural log at a distance.
+type CurvePoint struct{ Distance, LogRatio float64 }
+
+// Params are the weights of the binding evidence, each a log-likelihood
+// ratio in natural log units.
+type Params struct {
+	Size      Curve     // over the larger of the width and height differences
+	Position  Curve     // over the larger edge distance; counts only while Size's term is positive
+	SameSpace float64   // the fresh window is on the candidate's target space
+	NoTarget  float64   // the candidate has no target in the arrangement being decided
+	Title     float64   // the same title, scaled by how few of the app's stored windows hold it
+	Recency   []float64 // per Missed count, the last for any higher
+	NewLogin  float64   // a fresh window is a new window, in a login's first decide
+	NewOther  float64   // a fresh window is a new window, in any other decide
+	Margin    float64   // a pairing is kept when the best pairing beats the best without it by this much
+}
+
+// DefaultParams are the hand-set weights. Placeholder: the values set
+// against past bindings replace these.
+func DefaultParams() Params { return Params{} }
+
+// Score is the log-odds that fresh window f is stored window c recreated,
+// summed from the evidence's likelihood ratios: place against c's target in
+// the arrangement being decided (size, position given size, same space, or
+// the ratio for no target here; none when either window is fullscreen),
+// title (unread counts removed, weighted by its rarity among all, the app's
+// stored windows) and recency.
+func Score(f Seen, c Stored, all []Stored, p Params) float64 { return 0 }
 
 // Evidence that a fresh window is a stored one recreated, strongest first.
 // Frame outranks title: titles change with tabs, documents and loading
@@ -28,16 +62,17 @@ const (
 
 // Bind pairs fresh windows with the stored windows they recreate. A stored
 // window is a candidate for a fresh one of the same app unless its binding in
-// this login session is live. A pair is made only when the evidence is
-// unambiguous at its strength: one candidate for the fresh window, and one
-// fresh window for that candidate. Candidates tied at a level narrow to the
-// one bound in the latest login session; twins of one login session stay
-// ambiguous. The app alone is evidence only for a fresh window that is its
-// app's only fresh one, so an app that relaunches with one window finds its
-// record while an app with many never binds a window on the app alone.
-// Stronger evidence is settled first. The result maps a fresh window's id to
-// the stored window.
-func Bind(fresh []Seen, stored []Stored, session int64, live map[uint32]bool) map[uint32]int64 {
+// this login session (session, its start in unix seconds) is live, since the
+// window server reuses ids across logins. Per app, the fresh windows and the candidates are paired one to one
+// to maximize the summed Score, with "new window" open to every fresh window
+// at p.NewLogin in a login's first decide (login) and p.NewOther otherwise; a
+// pairing is kept only when the best pairing beats the best pairing without
+// it by p.Margin. The result maps a fresh window's id to the stored window.
+//
+// Stub: the strongest-first ladder that the weighed evidence replaces, with
+// its app-alone rule and its narrowing of ties to the latest login session;
+// it ignores login and p.
+func Bind(fresh []Seen, stored []Stored, session int64, login bool, live map[uint32]bool, p Params) map[uint32]int64 {
 	out := make(map[uint32]int64)
 	taken := make(map[int64]bool)
 	perApp := make(map[string]int, len(fresh))
