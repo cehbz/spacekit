@@ -183,6 +183,13 @@ func TestBindTitleIgnoresDroppedPairCount(t *testing.T) {
 	}
 }
 
+func TestBindTitleIgnoresTrailingCount(t *testing.T) {
+	got := Bind([]Seen{fresh(900, "Signal (1)", oddMoved)}, []Stored{left(1, "Signal", "S2", odd)}, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	if got[900] != 1 {
+		t.Fatalf("got %v, want 900->1: titles differ only in the trailing count", got)
+	}
+}
+
 func TestBindCountRuleKeepsOtherText(t *testing.T) {
 	for _, c := range []struct{ fresh, stored string }{
 		{"New Tab", "(2) New Tab Settings"}, // differ beyond the count
