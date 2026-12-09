@@ -126,134 +126,152 @@ func Score(f Seen, c Stored, all []Stored, p Params) float64 {
 	return s
 }
 
-// Evidence that a fresh window is a stored one recreated, strongest first.
-// Frame outranks title: titles change with tabs, documents and loading
-// pages, a frame is where the user keeps the window.
-const (
-	none          = iota
-	sameAppOnly   // the same app and nothing else; counts only for the app's only fresh window
-	sameTitle     // same non-empty title; no frame match
-	sameFrameOnly // frame within the band; the title changed
-	titleAndFrame
-)
-
 // Bind pairs fresh windows with the stored windows they recreate. A stored
 // window is a candidate for a fresh one of the same app unless its binding in
 // this login session (session, its start in unix seconds) is live, since the
-// window server reuses ids across logins. Per app, the fresh windows and the candidates are paired one to one
-// to maximize the summed Score, with "new window" open to every fresh window
-// at p.NewLogin in a login's first decide (login) and p.NewOther otherwise; a
-// pairing is kept only when the best pairing beats the best pairing without
-// it by p.Margin. The result maps a fresh window's id to the stored window.
-//
-// Stub: the strongest-first ladder that the weighed evidence replaces, with
-// its app-alone rule and its narrowing of ties to the latest login session;
-// it ignores login and p.
+// window server reuses ids across logins. Per app, the fresh windows and the
+// candidates are paired one to one to maximize the summed Score, with "new
+// window" open to every fresh window at p.NewLogin in a login's first decide
+// (login) and p.NewOther otherwise; a pairing is kept only when the best
+// pairing beats the best pairing without it by p.Margin, which weighs both the
+// fresh window's alternatives and the record's other suitors. Each is an
+// assignment problem: solved once for the best pairing and once more per
+// paired record with that pairing closed. The result maps a fresh window's id
+// to the stored window.
 func Bind(fresh []Seen, stored []Stored, session int64, login bool, live map[uint32]bool, p Params) map[uint32]int64 {
-	out := make(map[uint32]int64)
-	taken := make(map[int64]bool)
-	perApp := make(map[string]int, len(fresh))
-	for _, f := range fresh {
-		perApp[appKey(f.Bundle, f.App)]++
+	newScore := p.NewOther
+	if login {
+		newScore = p.NewLogin
 	}
-	for level := titleAndFrame; level >= sameAppOnly; level-- {
-		for changed := true; changed; {
-			changed = false
-			for _, f := range fresh {
-				if _, done := out[f.Binding]; done {
-					continue
+	byApp := map[string][]Stored{}
+	for _, o := range stored {
+		k := appKey(o.Bundle, o.App)
+		byApp[k] = append(byApp[k], o)
+	}
+	freshByApp := map[string][]Seen{}
+	for _, f := range fresh {
+		k := appKey(f.Bundle, f.App)
+		freshByApp[k] = append(freshByApp[k], f)
+	}
+	out := make(map[uint32]int64)
+	for k, fs := range freshByApp {
+		all := byApp[k]
+		var cands []Stored
+		for _, o := range all {
+			if !(o.Session == session && live[o.Binding]) {
+				cands = append(cands, o)
+			}
+		}
+		// score[i]: fresh window i against each candidate, then against one
+		// new-window column per fresh window, all at newScore. A pairing that
+		// does not beat new-window is closed: it is never in the best pairing,
+		// since a new-window column is always open to that fresh window.
+		cols := len(cands) + len(fs)
+		score := make([][]float64, len(fs))
+		for i, f := range fs {
+			row := make([]float64, cols)
+			for j, c := range cands {
+				row[j] = math.Inf(-1)
+				if s := Score(f, c, all, p); s > newScore {
+					row[j] = s
 				}
-				if level == sameAppOnly && perApp[appKey(f.Bundle, f.App)] != 1 {
-					continue
-				}
-				match := latest(f, stored, taken, level, session, live)
-				if match == nil {
-					continue
-				}
-				rivals := 0
-				for _, g := range fresh {
-					if _, done := out[g.Binding]; !done && evidence(g, *match, session, live) >= level {
-						rivals++
-					}
-				}
-				if rivals == 1 {
-					out[f.Binding] = match.Window
-					taken[match.Window] = true
-					changed = true
-				}
+			}
+			for j := len(cands); j < cols; j++ {
+				row[j] = newScore
+			}
+			score[i] = row
+		}
+		best, pick := assign(score)
+		for i, j := range pick {
+			if j >= len(cands) {
+				continue
+			}
+			s := score[i][j]
+			score[i][j] = math.Inf(-1)
+			without, _ := assign(score)
+			score[i][j] = s
+			if best-without >= p.Margin {
+				out[fs[i].Binding] = cands[j].Window
 			}
 		}
 	}
 	return out
 }
 
-// latest returns the one untaken candidate for f at level, or nil. Candidates
-// with weaker evidence than the strongest present are not considered, so an
-// ambiguity at a stronger level blocks a weaker bind. Candidates tied at the
-// strongest evidence narrow to the one bound in the latest login session:
-// twins left by earlier failed binds and stale records share a title or a
-// frame, and the latest is the window. Twins of the same login session stay
-// ambiguous.
-func latest(f Seen, stored []Stored, taken map[int64]bool, level int, session int64, live map[uint32]bool) *Stored {
-	best := none
-	for i := range stored {
-		if !taken[stored[i].Window] {
-			best = max(best, evidence(f, stored[i], session, live))
+// assign returns the best total over one-to-one pairings of the rows of
+// score with its columns, and the column each row took. A cell at -Inf is
+// closed. The rows must be no more than the columns, and every row must be
+// able to take an open column in some pairing; Bind's new-window columns
+// ensure both. It is the Hungarian method on costs -score, O(rows² columns).
+func assign(score [][]float64) (float64, []int) {
+	n := len(score)
+	if n == 0 {
+		return 0, nil
+	}
+	m := len(score[0])
+	// 1-based: row[j] is the row holding column j, 0 for none; column 0 is
+	// the free row's start.
+	u := make([]float64, n+1)
+	v := make([]float64, m+1)
+	row := make([]int, m+1)
+	way := make([]int, m+1)
+	minv := make([]float64, m+1)
+	used := make([]bool, m+1)
+	for i := 1; i <= n; i++ {
+		row[0] = i
+		j0 := 0
+		for j := range minv {
+			minv[j], used[j] = math.Inf(1), false
+		}
+		for row[j0] != 0 {
+			used[j0] = true
+			i0, delta, j1 := row[j0], math.Inf(1), 0
+			for j := 1; j <= m; j++ {
+				if used[j] {
+					continue
+				}
+				if c := score[i0-1][j-1]; !math.IsInf(c, -1) {
+					if cur := -c - u[i0] - v[j]; cur < minv[j] {
+						minv[j], way[j] = cur, j0
+					}
+				}
+				if minv[j] < delta {
+					delta, j1 = minv[j], j
+				}
+			}
+			if j1 == 0 {
+				panic("arrangement: assign: a row has no open column")
+			}
+			for j := 0; j <= m; j++ {
+				if used[j] {
+					u[row[j]] += delta
+					v[j] -= delta
+				} else {
+					minv[j] -= delta
+				}
+			}
+			j0 = j1
+		}
+		for j0 != 0 {
+			j1 := way[j0]
+			row[j0] = row[j1]
+			j0 = j1
 		}
 	}
-	if best < level {
-		return nil
-	}
-	var match *Stored
-	n := 0
-	for i := range stored {
-		o := &stored[i]
-		if taken[o.Window] || evidence(f, *o, session, live) != best {
-			continue
-		}
-		switch {
-		case match == nil:
-			match, n = o, 1
-		case o.Session > match.Session:
-			match, n = o, 1
-		case o.Session == match.Session:
-			n++
+	pick := make([]int, n)
+	total := 0.0
+	for j := 1; j <= m; j++ {
+		if row[j] != 0 {
+			pick[row[j]-1] = j - 1
+			total += score[row[j]-1][j-1]
 		}
 	}
-	if n != 1 {
-		return nil
-	}
-	return match
+	return total, pick
 }
 
 // count is an unread count in a title, "(3) " or "(6/0) ", which apps change
 // between login sessions.
 var count = regexp.MustCompile(`\(\d+(/\d+)?\) ?`)
-
-// evidence rates how strongly f recreates o. Titles are compared with their
-// counts removed; an empty title matches nothing. A fullscreen window, fresh
-// or stored, has no frame to compare. Two windows of the same app always rate
-// at least sameAppOnly; Bind decides when that counts.
-func evidence(f Seen, o Stored, session int64, live map[uint32]bool) int {
-	if appKey(f.Bundle, f.App) != appKey(o.Bundle, o.App) {
-		return none
-	}
-	if o.Session == session && live[o.Binding] {
-		return none
-	}
-	ft := count.ReplaceAllString(f.Title, "")
-	title := ft != "" && ft == count.ReplaceAllString(o.Title, "")
-	frame := o.Placed && o.Fullscreen == "" && f.Fullscreen == "" && SameFrame(f.Frame, o.Frame)
-	switch {
-	case title && frame:
-		return titleAndFrame
-	case frame:
-		return sameFrameOnly
-	case title:
-		return sameTitle
-	}
-	return sameAppOnly
-}
 
 // appKey identifies an app: its bundle id, or its name when it has none.
 func appKey(bundle, app string) string {

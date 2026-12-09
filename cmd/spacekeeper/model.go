@@ -349,7 +349,7 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, recorded
 	for _, l := range m.pic.all {
 		live[l.ID] = true
 	}
-	pairs := arrangement.Bind(fresh, stored, session.Unix(), false, live, arrangement.DefaultParams())
+	pairs := arrangement.Bind(fresh, stored, session.Unix(), cause == "startup", live, arrangement.DefaultParams())
 	if len(pairs) == 0 {
 		return recorded, nil, nil
 	}

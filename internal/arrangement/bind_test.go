@@ -362,7 +362,6 @@ func bundled(s Stored, bundle, app string) Stored {
 // name or untitled, binds to the record whose target is its size on another
 // space, not to the 587x462 record that holds the host name.
 func TestBindKnownMistakeITermFollowsSizeNotTheHostnameTitle(t *testing.T) {
-	pending(t)
 	hostname := bundled(Stored{Window: 375, Title: "Charless-MacBook-Air",
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 570, Y: 461, W: 587, H: 462}}, Placed: true,
 		Session: thisSession - 2*86400, Binding: 70, Missed: 1}, "com.googlecode.iterm2", "iTerm2")
@@ -383,7 +382,6 @@ func TestBindKnownMistakeITermFollowsSizeNotTheHostnameTitle(t *testing.T) {
 // record 382, whose target is that size elsewhere, not to record 1, the chats
 // window, though both were last bound in the same login session.
 func TestBindKnownMistakeLINELoginWindowFollowsItsSize(t *testing.T) {
-	pending(t)
 	line := func(win int64, title string, f layout.Rect, wid uint32) Stored {
 		return bundled(Stored{Window: win, Title: title, Placement: Placement{Space: "S2", Frame: f}, Placed: true,
 			Session: thisSession - 86400, Binding: wid}, "jp.naver.line.mac", "LINE")
@@ -403,7 +401,6 @@ func TestBindKnownMistakeLINELoginWindowFollowsItsSize(t *testing.T) {
 // record that holds that title. It does so also when it comes back a few
 // points off the record's frame.
 func TestBindKnownMistakeGmailFollowsFrameNotTheLoadingTitle(t *testing.T) {
-	pending(t)
 	gmail := left(371, "Inbox (3) - Gmail", "S1", layout.Rect{X: 0, Y: 30, W: 1280, H: 1410})
 	popup := left(165, "edgeplay Mail", "S1", layout.Rect{X: 239, Y: 361, W: 800, H: 726})
 	gmail.Session, popup.Session = thisSession-86400, thisSession-86400
@@ -423,7 +420,6 @@ func TestBindKnownMistakeGmailFollowsFrameNotTheLoadingTitle(t *testing.T) {
 // At an Air-only login an app's only fresh window, untitled, binds to its
 // only candidate, which has no target in this arrangement.
 func TestBindAirOnlyLoginBindsTheOnlyCandidateWithNoTargetHere(t *testing.T) {
-	pending(t)
 	dell := bundled(Stored{Window: 16, Title: "WhatsApp", Session: thisSession - 86400, Binding: 16}, "net.whatsapp.WhatsApp", "WhatsApp")
 	f := Seen{Binding: 900, PID: 9, Bundle: "net.whatsapp.WhatsApp", App: "WhatsApp",
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 200, Y: 120, W: 1000, H: 700}}}
@@ -437,7 +433,6 @@ func TestBindAirOnlyLoginBindsTheOnlyCandidateWithNoTargetHere(t *testing.T) {
 // placed far from it, rather than to a stale record with its title and no
 // target here.
 func TestBindAirOnlyLoginPrefersTheRecordPlacedHereOverAStaleOne(t *testing.T) {
-	pending(t)
 	here := left(1, "autobrr", "S1", layout.Rect{X: 700, Y: 400, W: 700, H: 500})
 	here.Session = thisSession - 86400
 	stale := elsewhere(2, "autobrr")
@@ -454,7 +449,6 @@ func TestBindAirOnlyLoginPrefersTheRecordPlacedHereOverAStaleOne(t *testing.T) {
 // records' targets bind each to its own, whether at the targets or a few
 // points off them.
 func TestBindUsesEachRecordOnce(t *testing.T) {
-	pending(t)
 	st := []Stored{left(1, "", "S5", odd), left(2, "", "S5", rightHalf)}
 	for _, off := range []float64{0, 10} {
 		two := []Seen{fresh(900, "", at(odd, off, off, 0, 0)), fresh(901, "", at(rightHalf, -off, 0, 0, 0))}
@@ -468,7 +462,6 @@ func TestBindUsesEachRecordOnce(t *testing.T) {
 // Two fresh windows with the same evidence against two records with the
 // same evidence: no telling which is which, so both are new windows.
 func TestBindTwinsStayNew(t *testing.T) {
-	pending(t)
 	st := []Stored{left(1, "New Tab", "S2", odd), left(2, "New Tab", "S2", odd)}
 	two := []Seen{fresh(900, "New Tab", odd), fresh(901, "New Tab", odd)}
 	if got := Bind(two, st, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams()); len(got) != 0 {
@@ -479,7 +472,6 @@ func TestBindTwinsStayNew(t *testing.T) {
 // With more fresh windows than candidates, the best-supported fresh window
 // binds and the others are new.
 func TestBindMoreFreshWindowsThanCandidatesBindsTheBestSupported(t *testing.T) {
-	pending(t)
 	for _, c := range []struct {
 		name   string
 		record Stored
@@ -497,7 +489,6 @@ func TestBindMoreFreshWindowsThanCandidatesBindsTheBestSupported(t *testing.T) {
 }
 
 func TestBindNeverAcrossApps(t *testing.T) {
-	pending(t)
 	chrome := left(1, "autobrr", "S5", odd)
 	safari := fresh(900, "autobrr", odd)
 	safari.Bundle, safari.App = "com.apple.Safari", "Safari"
@@ -507,7 +498,6 @@ func TestBindNeverAcrossApps(t *testing.T) {
 }
 
 func TestBindLiveRecordIsNotACandidate(t *testing.T) {
-	pending(t)
 	open := left(1, "autobrr", "S5", odd) // bound in this login session and still listed
 	if got := Bind([]Seen{fresh(900, "autobrr", odd)}, []Stored{open}, thisSession, false, map[uint32]bool{900: true, 1: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: the record's window is live", got)
