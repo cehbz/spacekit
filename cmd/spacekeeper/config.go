@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/cehbz/spacekit/internal/store"
 )
 
 // config is the agent's config file, ~/.config/spacekeeper/config.toml,
@@ -40,6 +42,15 @@ func readConfig(path string) (config, error) {
 		return config{}, fmt.Errorf("config %s: keep is %d, want at least 1", path, c.Keep)
 	}
 	return c, nil
+}
+
+// manages reports whether spacekeeper manages an app: not on the unmanaged
+// list, and present at two logins.
+func (c config) manages(st *store.Store, a store.App) (bool, error) {
+	if c.listed(a.Bundle, a.Name) {
+		return false, nil
+	}
+	return st.Managed(a)
 }
 
 // listed reports whether the unmanaged list names an app: by bundle id, or by

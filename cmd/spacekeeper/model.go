@@ -497,11 +497,10 @@ func (m *model) managedOnly(ws []arrangement.Seen) ([]arrangement.Seen, error) {
 		a := store.App{Bundle: s.Bundle, Name: s.App}
 		ok, seen := known[a]
 		if !seen {
-			managed, err := m.st.Managed(a)
-			if err != nil {
+			var err error
+			if ok, err = m.cfg.manages(m.st, a); err != nil {
 				return nil, fmt.Errorf("managed %s: %w", a.Name, err)
 			}
-			ok = managed && !m.cfg.listed(a.Bundle, a.Name)
 			known[a] = ok
 		}
 		if ok {

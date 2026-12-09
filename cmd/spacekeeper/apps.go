@@ -33,12 +33,12 @@ func reportApps(w io.Writer, st *store.Store, cfg config, apply bool) error {
 		return err
 	}
 	for _, a := range apps {
-		managed, err := st.Managed(a.App)
+		managed, err := cfg.manages(st, a.App)
 		if err != nil {
 			return fmt.Errorf("managed %s: %w", a.Name, err)
 		}
 		state := "managed"
-		if !managed || cfg.listed(a.Bundle, a.Name) {
+		if !managed {
 			state = "unmanaged"
 		}
 		key := a.Bundle
