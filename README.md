@@ -97,6 +97,7 @@ spacekeeper inspect [W]       each window with its space, the window server's fr
 spacekeeper log [-last N] [-v]  recent changes to the arrangement and display changes; -v lists each window
 spacekeeper undo N            revert change N from the log; the agent puts the windows back within a minute
 spacekeeper owe               mark every window on screen dirty; the agent puts each back at its recorded placement within a minute
+spacekeeper apps [-apply]     each app, managed or unmanaged, with its logins and records; -apply deletes the unmanaged apps' records
 spacekeeper frames [-for 20s] [-every 200ms]  sample each window's drawn rect against its frame; run while switching spaces
 ```
 

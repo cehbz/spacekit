@@ -110,6 +110,20 @@ var migrations = []string{
 	  session INTEGER NOT NULL,
 	  PRIMARY KEY (app_id, session)
 	)`,
+	// 9: seed app_login from the binding history. A change's login session
+	// is the latest binding session at or before it; the login's first
+	// decide is its earliest adopt or bind, and an app is present at the
+	// login when a window of it is adopted or bound within PresentWithin
+	// (300000 ms) of that.
+	`INSERT OR IGNORE INTO app_login(app_id, session)
+	WITH ev AS (
+	  SELECT w.app_id, c.at,
+	         (SELECT MAX(session) FROM binding WHERE session <= c.at / 1000) AS session
+	  FROM event e JOIN change c ON c.id = e.change_id JOIN window w ON w.id = e.window_id
+	  WHERE e.kind IN ('adopted', 'bound')),
+	first AS (SELECT session, MIN(at) AS at FROM ev WHERE session IS NOT NULL GROUP BY session)
+	SELECT DISTINCT ev.app_id, ev.session FROM ev JOIN first f ON f.session = ev.session
+	WHERE ev.at - f.at <= 300000`,
 }
 
 func migrate(db *sql.DB) error {
@@ -541,6 +555,65 @@ func (s *Store) Managed(a App) (bool, error) {
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM app_login l JOIN app ON app.id = l.app_id
 		WHERE app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`, a.Bundle, a.Name).Scan(&n)
 	return n >= 2, err
+}
+
+// AppCount is an app with the number of logins it was present at and of its
+// window records.
+type AppCount struct {
+	App
+	Logins, Windows int
+}
+
+// AppRecords lists every app with its counts, by name.
+func (s *Store) AppRecords() ([]AppCount, error) {
+	rows, err := s.db.Query(`SELECT bundle, name,
+		  (SELECT COUNT(*) FROM app_login l WHERE l.app_id = app.id),
+		  (SELECT COUNT(*) FROM window w WHERE w.app_id = app.id)
+		FROM app ORDER BY name COLLATE NOCASE, bundle`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AppCount
+	for rows.Next() {
+		var a AppCount
+		if err := rows.Scan(&a.Bundle, &a.Name, &a.Logins, &a.Windows); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// DeleteAppRecords deletes an app's window records with their dirty marks,
+// events, placements and bindings, and reports how many windows it deleted.
+func (s *Store) DeleteAppRecords(a App) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	wins := `SELECT w.id FROM window w JOIN app ON app.id = w.app_id
+		WHERE app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`
+	for _, q := range []string{
+		`DELETE FROM owed WHERE window_id IN (` + wins + `)`,
+		`DELETE FROM event WHERE window_id IN (` + wins + `)`,
+		`DELETE FROM placement WHERE window_id IN (` + wins + `)`,
+		`DELETE FROM binding WHERE window_id IN (` + wins + `)`,
+	} {
+		if _, err := tx.Exec(q, a.Bundle, a.Name); err != nil {
+			return 0, err
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM window WHERE id IN (`+wins+`)`, a.Bundle, a.Name)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(n), tx.Commit()
 }
 
 // Bound pairs a stored window with the fresh window that recreates it.

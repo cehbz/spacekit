@@ -48,6 +48,9 @@ commands:
             next decide
   place [-space id] W X Y WIDTH HEIGHT
             move or resize window W (needs Accessibility; for on-machine tests)
+  apps [-apply]
+            list each app as managed or unmanaged with its logins and window
+            records; with -apply, delete the unmanaged apps' window records
 
 flags (after the command):
   -interval D  watch: validation tick (default 1m)
@@ -60,6 +63,7 @@ flags (after the command):
   -record   inspect W: W is a record id rather than a window-server id
   -last N   inspect W: how many decisions to show (default 20)
   -space id place: also move the window to this space id
+  -apply    apps: delete the unmanaged apps' window records
 `)
 	os.Exit(2)
 }
@@ -79,6 +83,7 @@ func main() {
 	spaceID := fs.Uint64("space", 0, "place: also move the window to this space id")
 	framesFor := fs.Duration("for", 20*time.Second, "frames: how long to sample")
 	framesEvery := fs.Duration("every", 200*time.Millisecond, "frames: sampling interval")
+	apply := fs.Bool("apply", false, "apps: delete the unmanaged apps' window records")
 	fs.Parse(os.Args[2:])
 
 	var err error
@@ -104,6 +109,8 @@ func main() {
 		err = undoCmd(fs.Arg(0))
 	case "owe":
 		err = oweCmd()
+	case "apps":
+		err = appsCmd(os.Stdout, *apply)
 	case "place":
 		// placeCmd works through sysevents.OnMain, which needs Run pumping
 		// the main thread's run loop.
