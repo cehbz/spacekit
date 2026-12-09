@@ -50,6 +50,8 @@ agent-install:
 	for a in $(LEGACY_AGENTS); do launchctl bootout gui/$$(id -u)/$$a 2>/dev/null; rm -f $(HOME)/Library/LaunchAgents/$$a.plist; done; true
 	cp dist/$(AGENT).plist $(HOME)/Library/LaunchAgents/$(AGENT).plist
 	launchctl bootout gui/$$(id -u)/$(AGENT) 2>/dev/null || true
+	@# bootout returns before launchd has removed the job; bootstrapping before then fails with error 5.
+	@while launchctl print gui/$$(id -u)/$(AGENT) >/dev/null 2>&1; do sleep 0.2; done
 	launchctl bootstrap gui/$$(id -u) $(HOME)/Library/LaunchAgents/$(AGENT).plist
 	@echo "spacekeeper agent enabled (log: ~/Library/Logs/spacekeeper/watch.log)"
 
