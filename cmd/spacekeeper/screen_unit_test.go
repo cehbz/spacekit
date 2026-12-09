@@ -45,7 +45,7 @@ func TestScreenValidationTakesTheTitleAsRead(t *testing.T) {
 	r := titledReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
-	r.pic.windows[0].Title = "Inbox"
+	r.editPic(func(p *snapshot) { p.windows[0].Title = "Inbox" })
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	p := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
 	if w, _ := p.window(1); w.Title != "Inbox" || p.settledTitle(1) != "" {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,8 +15,11 @@ import (
 	"github.com/cehbz/spacekit/internal/skylight"
 )
 
-// fakeReader answers reads from a scripted session.
+// fakeReader answers reads from a scripted session. The screen reads its
+// picture on its own goroutine, so a test changes the picture once the
+// screen runs only through setPic or editPic.
 type fakeReader struct {
+	mu        sync.Mutex
 	pic       *snapshot
 	windows   map[uint32]layout.LiveWindow
 	spaces    map[uint32][]uint64
@@ -31,7 +35,21 @@ type fakeReader struct {
 	visible  map[string]layout.Rect // each display's visible frame
 }
 
+func (f *fakeReader) setPic(p *snapshot) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pic = p
+}
+
+func (f *fakeReader) editPic(edit func(*snapshot)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	edit(f.pic)
+}
+
 func (f *fakeReader) readAll() (*snapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.fullReads++
 	if f.fullReadErrs > 0 {
 		f.fullReadErrs--
@@ -371,7 +389,7 @@ func TestScreenSeedWaitsOutTheOverview(t *testing.T) {
 	go sc.run(ctx)
 	<-called // the seed's read
 	expectNone(t, out, 300*time.Millisecond)
-	r.pic = testPicture()
+	r.setPic(testPicture())
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	pic := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
 	if len(pic.windows) != 1 || pic.windows[0].Frame.W != 100 {
@@ -391,7 +409,7 @@ func TestScreenValidateDoesNotReplaceCurrent(t *testing.T) {
 	r := &fakeReader{pic: testPicture()}
 	b, sc, out := startScreen(t, r, CurrentChanged{}, Difference{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // the seed
-	r.pic = shifted()
+	r.setPic(shifted())
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	d := expectEvent(t, out, Difference{}, time.Second).(Difference)
 	if !strings.Contains(d.Text, "window 1") {
@@ -424,13 +442,13 @@ func TestScreenValidateAdoptsOnlyARepeatedDifference(t *testing.T) {
 	settleOne(t, b, r, out) // the validations below settle nothing new
 	moved := testPicture()
 	moved.windows[0].Frame.X = 300
-	r.pic = moved
+	r.setPic(moved)
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectEvent(t, out, Difference{}, time.Second)
 	expectNone(t, out, 200*time.Millisecond)
 	other := testPicture()
 	other.windows[0].Frame.X = 600 // a different difference: still not adopted
-	r.pic = other
+	r.setPic(other)
 	b.Publish(Tick{Stamp: event.Now(), N: 2})
 	expectEvent(t, out, Difference{}, time.Second)
 	expectNone(t, out, 200*time.Millisecond)
@@ -451,7 +469,7 @@ func TestScreenValidateAdoptsAMissedWindow(t *testing.T) {
 	with.windows = append(with.windows, layout.LiveWindow{ID: 2, OwnerPID: 11, OwnerName: "B", Title: "two", Frame: layout.Rect{X: 1, Y: 1, W: 300, H: 300}})
 	with.winSpace[2] = 200
 	with.all = append(with.all, layout.ListedWindow{ID: 2, OwnerName: "B", Title: "two"})
-	r.pic = with
+	r.setPic(with)
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectEvent(t, out, Difference{}, time.Second)
 	expectNone(t, out, 200*time.Millisecond)
@@ -472,7 +490,7 @@ func TestScreenValidateRemovesAWindowGoneTwice(t *testing.T) {
 	empty.windows = nil
 	empty.all = nil
 	delete(empty.winSpace, 1)
-	r.pic = empty
+	r.setPic(empty)
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectEvent(t, out, Difference{}, time.Second)
 	expectNone(t, out, 200*time.Millisecond)
@@ -494,7 +512,7 @@ func TestScreenValidateInsideOverviewChangesNothing(t *testing.T) {
 	thumbs := testPicture()
 	thumbs.windows[0].Frame = layout.Rect{X: 40, Y: 40, W: 25, H: 25}
 	thumbs.all = append(thumbs.all, layout.ListedWindow{ID: 9, OwnerName: "WindowManager", Title: "ExposeShieldWindow"})
-	r.pic = thumbs
+	r.setPic(thumbs)
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectNone(t, out, 200*time.Millisecond)
 	b.Publish(Tick{Stamp: event.Now(), N: 2})
@@ -512,15 +530,15 @@ func TestScreenValidateRunBreaksOnAgreement(t *testing.T) {
 	settleOne(t, b, r, out) // the validations below settle nothing new
 	moved := testPicture()
 	moved.windows[0].Frame.X = 300
-	r.pic = moved
+	r.setPic(moved)
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectEvent(t, out, Difference{}, time.Second)
 	expectNone(t, out, 200*time.Millisecond)
-	r.pic = testPicture()
+	r.setPic(testPicture())
 	b.Publish(Tick{Stamp: event.Now(), N: 2})
 	b.Publish(event.SpaceSwitched{Stamp: event.Now()}) // a synchronisation point: tick 2 is done when Current is published
 	expectEvent(t, out, CurrentChanged{}, time.Second)
-	r.pic = moved
+	r.setPic(moved)
 	b.Publish(Tick{Stamp: event.Now(), N: 3})
 	expectEvent(t, out, Difference{}, time.Second)
 	expectNone(t, out, 200*time.Millisecond)
@@ -540,7 +558,7 @@ func TestScreenValidateSkipsAWindowOnAnUnknownSpace(t *testing.T) {
 	with.windows = append(with.windows, layout.LiveWindow{ID: 2, OwnerPID: 11, OwnerName: "B", Title: "two", Frame: layout.Rect{X: 1, Y: 1, W: 300, H: 300}})
 	with.winSpace[2] = 300
 	with.all = append(with.all, layout.ListedWindow{ID: 2, OwnerName: "B", Title: "two"})
-	r.pic = with
+	r.setPic(with)
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectEvent(t, out, Difference{}, time.Second)
 	expectNone(t, out, 200*time.Millisecond)
@@ -560,7 +578,7 @@ func TestScreenValidateDropsAWindowUnlistedTwice(t *testing.T) {
 	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{})
 	expectEvent(t, out, CurrentChanged{}, time.Second)
 	settleOne(t, b, r, out) // the validations below settle nothing new
-	r.pic = testPicture()
+	r.setPic(testPicture())
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectNone(t, out, 200*time.Millisecond)
 	if !sc.pic.lists(7) {
@@ -701,7 +719,7 @@ func TestScreenValidationReadAgreeingWithTheLastReadSettlesTheTitle(t *testing.T
 	if got := readTitled(t, b, r, out, "A").settledTitle(1); got == "A" {
 		t.Fatalf("after one read of A the settled title is %q, want it not settled", got)
 	}
-	r.pic.windows[0].Title = "A" // the full read: same space and frame, title A
+	r.editPic(func(p *snapshot) { p.windows[0].Title = "A" }) // the full read: same space and frame, title A
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	if got := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current.settledTitle(1); got != "A" {
 		t.Fatalf("after the full read agreed on A the settled title is %q, want A", got)
@@ -753,7 +771,7 @@ func TestScreenValidationReadPublishesANewTitleAsReadAndSettlesItOnlyWhenTheNext
 	if got := readTitled(t, b, r, out, "one").settledTitle(1); got != "one" {
 		t.Fatalf("after reads one, one the settled title is %q, want one", got)
 	}
-	r.pic.windows[0].Title, r.pic.all[0].Title = "Inbox", "Inbox" // no window event
+	r.editPic(func(p *snapshot) { p.windows[0].Title, p.all[0].Title = "Inbox", "Inbox" }) // no window event
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	p := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
 	if w, _ := p.window(1); w.Title != "Inbox" || p.settledTitle(1) != "one" {
@@ -779,11 +797,12 @@ func TestScreenValidationReadDuringTheOverviewChangesNoTitle(t *testing.T) {
 	thumbs.windows[0].Title, thumbs.all[0].Title = "Inbox", "Inbox"
 	thumbs.windows[0].Frame = layout.Rect{X: 40, Y: 40, W: 25, H: 25}
 	thumbs.all = append(thumbs.all, layout.ListedWindow{ID: 9, OwnerName: "WindowManager", Title: "ExposeShieldWindow"})
-	r.pic = thumbs
+	r.setPic(thumbs)
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectNone(t, out, 200*time.Millisecond)
-	r.pic = testPicture()
-	r.pic.windows[0].Title, r.pic.all[0].Title = "Inbox", "Inbox"
+	inbox := testPicture()
+	inbox.windows[0].Title, inbox.all[0].Title = "Inbox", "Inbox"
+	r.setPic(inbox)
 	b.Publish(Tick{Stamp: event.Now(), N: 2})
 	p := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
 	if w, _ := p.window(1); w.Title != "Inbox" || p.settledTitle(1) != "one" {
