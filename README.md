@@ -113,6 +113,8 @@ Snapshots under `~/.config/spacekeeper/snapshots/`, written by earlier versions,
 
 Log: `~/Library/Logs/spacekeeper/watch.log`. `make agent-uninstall` removes it. The earlier separate save and restore agents are unloaded by `agent-install`.
 
+Config: `~/.config/spacekeeper/config.toml`, optional. `unmanaged` lists apps whose windows spacekeeper leaves alone (bundle ids, or names of apps without one), such as `["com.apple.finder", "com.1password.1password"]`; any other app is managed once its windows have been open at two logins. `keep` (default 9) is how many old windows of each app are kept past 90 days. Any other key is an error, and the agent won't start.
+
 The read side is SkyLight introspection (`SLSCopyManagedDisplaySpaces`, `SLSCopySpacesForWindows`), callable from any process. The write side is `SLSBridgedMoveWindowsToManagedSpaceOperation`, the bridged operation that works with SIP enabled since macOS 26.4. It is private and may vanish in any update; spacekeeper resolves it at runtime and reports clearly when it is unavailable. Verified working on macOS 26.5.
 
 Spaces are identified by UUID, with a (display, position) fallback when a UUID is gone. Window IDs do not survive reboots, so windows are re-matched by app, then title, then frame proximity. Titles come from `kCGWindowName` (needs Screen Recording, covers all spaces) with an Accessibility fallback that covers the active space only; without any titles, matching uses app and frame. See [Screen Recording](#screen-recording) for the permission's quirks.

@@ -1193,7 +1193,6 @@ func recordedWindows(t *testing.T, st *store.Store) int {
 // A new app's window is not adopted at the first login's first decide: no
 // record and no decision.
 func TestModelNewAppsWindowIsNotAdopted(t *testing.T) {
-	pending(t)
 	st := bareStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(twoWindows()))
@@ -1206,7 +1205,6 @@ func TestModelNewAppsWindowIsNotAdopted(t *testing.T) {
 // An app present at two logins' first decides is managed from the second:
 // its window is adopted at the second login, and bound and put at the third.
 func TestModelAppPresentAtTwoLoginsIsManagedFromTheSecond(t *testing.T) {
-	pending(t)
 	st := bareStore(t)
 	b1, out1 := restartModel(t, st, 7)
 	b1.Publish(current(twoWindows()))
@@ -1254,7 +1252,6 @@ func lateLogin(wid uint32, sp uint64) (empty, late *snapshot) {
 // the login's first decide, is present at that login: after two such logins
 // its window is adopted at the second and bound and put at the third.
 func TestModelAppOpenedSoonAfterLoginIsPresentAtIt(t *testing.T) {
-	pending(t)
 	st := bareStore(t)
 	empty, late := lateLogin(2, 200)
 	b1, out1 := restartModel(t, st, 7)
@@ -1331,7 +1328,6 @@ func (c *testClock) waitRead(t *testing.T) {
 // first decide is not present at that login: after two such logins, its
 // window is still not adopted at the third.
 func TestModelAppOpenedLateAfterLoginIsNotPresentAtIt(t *testing.T) {
-	pending(t)
 	st := bareStore(t)
 	for i, day := range []int{7, 8, 9} {
 		clock := &testClock{at: time.Date(2026, 11, day, 7, 1, 0, 0, time.UTC)}
@@ -1351,7 +1347,6 @@ func TestModelAppOpenedLateAfterLoginIsNotPresentAtIt(t *testing.T) {
 // An agent restart within a login session is not a login: the app's window,
 // seen at two startups of one login session, is managed only at the next.
 func TestModelAgentRestartIsNotALogin(t *testing.T) {
-	pending(t)
 	st := bareStore(t)
 	for i := 0; i < 2; i++ {
 		b, out := restartModel(t, st, 7)
@@ -1371,7 +1366,6 @@ func TestModelAgentRestartIsNotALogin(t *testing.T) {
 // An app on the config's unmanaged list, by bundle id or, without one, by
 // name, stays unmanaged after two logins; an unlisted app is managed.
 func TestModelListedAppStaysUnmanaged(t *testing.T) {
-	pending(t)
 	st := bareStore(t)
 	cfg := defaultConfig()
 	cfg.Unmanaged = []string{"b.app", "A"}
@@ -1398,7 +1392,6 @@ func TestModelListedAppStaysUnmanaged(t *testing.T) {
 // Listing a managed app stops managing its windows: after a restart with it
 // listed, a display change that displaces its window does not put it back.
 func TestModelListingAnAppStopsPuttingItsWindowsBack(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b1, out1 := restartModel(t, st, 7)
 	b1.Publish(current(twoWindows()))
@@ -1477,7 +1470,6 @@ func awaitTitle(t *testing.T, title func() string, want, after string) {
 // The record's title is the settled title Current publishes for its window,
 // never the title as read: reads Current hasn't settled leave it.
 func TestModelRecordTitleIsTheSettledTitleInCurrent(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	start := twoWindows()
@@ -1504,7 +1496,6 @@ func TestModelRecordTitleIsTheSettledTitleInCurrent(t *testing.T) {
 // A new window's record has no title until Current settles one: a window
 // adopted on its first read is recorded untitled.
 func TestModelNewWindowsRecordHasNoTitleUntilCurrentSettlesOne(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(twoWindows())) // read once: nothing settled
@@ -1520,7 +1511,6 @@ func TestModelNewWindowsRecordHasNoTitleUntilCurrentSettlesOne(t *testing.T) {
 // reaches that window's record at that decide: titles are refreshed for every
 // window, not only the decided ones.
 func TestModelSettledTitleReachesTheRecordOfAWindowNotDecided(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	start := twoWindows()
@@ -1541,7 +1531,6 @@ func TestModelSettledTitleReachesTheRecordOfAWindowNotDecided(t *testing.T) {
 // read once as "(3) two", binds to the record titled two on that title, and
 // the record stays two.
 func TestModelBindingComparesTheTitleAsRead(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
 	_, first := lateLogin(2, 200)
@@ -1572,7 +1561,6 @@ func TestModelBindingComparesTheTitleAsRead(t *testing.T) {
 // undo doesn't undo a binding: after undoing the change that bound a window,
 // the window keeps its binding.
 func TestModelUndoKeepsABinding(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b1, out1 := restartModel(t, st, 7)
 	b1.Publish(current(twoWindows()))

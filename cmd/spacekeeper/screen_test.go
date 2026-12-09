@@ -674,7 +674,6 @@ func readTitled(t *testing.T, b *bus.Bus, r *fakeReader, out *bus.Subscription, 
 // A title settles once two consecutive reads of the window agree on it; a
 // read that disagrees leaves the earlier settled title.
 func TestScreenTitleSettlesWhenTwoConsecutiveReadsAgree(t *testing.T) {
-	pending(t)
 	r := titledReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -696,7 +695,6 @@ func TestScreenTitleSettlesWhenTwoConsecutiveReadsAgree(t *testing.T) {
 // read that followed the window's last event settles its title, and Current
 // is published with it.
 func TestScreenValidationReadAgreeingWithTheLastReadSettlesTheTitle(t *testing.T) {
-	pending(t)
 	r := titledReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -713,7 +711,6 @@ func TestScreenValidationReadAgreeingWithTheLastReadSettlesTheTitle(t *testing.T
 // Current published again with no new read of a window settles nothing for
 // it: only reads count.
 func TestScreenRepublishingCurrentWithoutAReadSettlesNothing(t *testing.T) {
-	pending(t)
 	r := titledReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -732,7 +729,6 @@ func TestScreenRepublishingCurrentWithoutAReadSettlesNothing(t *testing.T) {
 // An empty title never settles: two agreeing reads of no title leave the
 // settled title as it was.
 func TestScreenEmptyTitleNeverSettles(t *testing.T) {
-	pending(t)
 	r := titledReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
