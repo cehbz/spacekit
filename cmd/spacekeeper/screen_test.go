@@ -403,10 +403,25 @@ func TestScreenValidateDoesNotReplaceCurrent(t *testing.T) {
 	}
 }
 
+// settleOne gives window 1 two event reads at its seed frame titled "one",
+// settling its title, and drains the CurrentChanged and WindowChanged each
+// read publishes.
+func settleOne(t *testing.T, b *bus.Bus, r *fakeReader, out *bus.Subscription) {
+	t.Helper()
+	r.windows = map[uint32]layout.LiveWindow{1: {ID: 1, OwnerPID: 10, OwnerName: "A", Title: "one", Frame: layout.Rect{X: 0, Y: 0, W: 100, H: 100}}}
+	r.spaces = map[uint32][]uint64{1: {100}}
+	for i := 0; i < 2; i++ {
+		b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
+		expectEvent(t, out, CurrentChanged{}, time.Second)
+		expectEvent(t, out, WindowChanged{}, time.Second)
+	}
+}
+
 func TestScreenValidateAdoptsOnlyARepeatedDifference(t *testing.T) {
 	r := &fakeReader{pic: testPicture()}
 	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{})
 	expectEvent(t, out, CurrentChanged{}, time.Second)
+	settleOne(t, b, r, out) // the validations below settle nothing new
 	moved := testPicture()
 	moved.windows[0].Frame.X = 300
 	r.pic = moved
@@ -494,6 +509,7 @@ func TestScreenValidateRunBreaksOnAgreement(t *testing.T) {
 	r := &fakeReader{pic: testPicture()}
 	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{})
 	expectEvent(t, out, CurrentChanged{}, time.Second)
+	settleOne(t, b, r, out) // the validations below settle nothing new
 	moved := testPicture()
 	moved.windows[0].Frame.X = 300
 	r.pic = moved
@@ -519,6 +535,7 @@ func TestScreenValidateSkipsAWindowOnAnUnknownSpace(t *testing.T) {
 	r := &fakeReader{pic: testPicture()}
 	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{})
 	expectEvent(t, out, CurrentChanged{}, time.Second)
+	settleOne(t, b, r, out) // the validations below settle nothing new
 	with := testPicture()
 	with.windows = append(with.windows, layout.LiveWindow{ID: 2, OwnerPID: 11, OwnerName: "B", Title: "two", Frame: layout.Rect{X: 1, Y: 1, W: 300, H: 300}})
 	with.winSpace[2] = 300
@@ -542,6 +559,7 @@ func TestScreenValidateDropsAWindowUnlistedTwice(t *testing.T) {
 	r.pic.all = append(r.pic.all, layout.ListedWindow{ID: 7, OwnerName: "Tiny"})
 	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{})
 	expectEvent(t, out, CurrentChanged{}, time.Second)
+	settleOne(t, b, r, out) // the validations below settle nothing new
 	r.pic = testPicture()
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	expectNone(t, out, 200*time.Millisecond)
@@ -708,5 +726,22 @@ func TestScreenRepublishingCurrentWithoutAReadSettlesNothing(t *testing.T) {
 	}
 	if got := readTitled(t, b, r, out, "A").settledTitle(1); got != "A" {
 		t.Fatalf("after a second read of A the settled title is %q, want A", got)
+	}
+}
+
+// An empty title never settles: two agreeing reads of no title leave the
+// settled title as it was.
+func TestScreenEmptyTitleNeverSettles(t *testing.T) {
+	pending(t)
+	r := titledReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readTitled(t, b, r, out, "one")
+	if got := readTitled(t, b, r, out, "one").settledTitle(1); got != "one" {
+		t.Fatalf("after reads one, one the settled title is %q, want one", got)
+	}
+	readTitled(t, b, r, out, "")
+	if got := readTitled(t, b, r, out, "").settledTitle(1); got != "one" {
+		t.Fatalf("after two reads with no title the settled title is %q, want one kept", got)
 	}
 }

@@ -1516,6 +1516,26 @@ func TestModelNewWindowsRecordHasNoTitleUntilCurrentSettlesOne(t *testing.T) {
 	awaitTitle(t, func() string { return recordTitle(t, st, 1) }, "one", "Current settled on one")
 }
 
+// A title Current settles for a window the decide is not deciding still
+// reaches that window's record at that decide: titles are refreshed for every
+// window, not only the decided ones.
+func TestModelSettledTitleReachesTheRecordOfAWindowNotDecided(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	start := twoWindows()
+	start.settled = map[uint32]string{1: "one", 2: "two"}
+	b.Publish(current(start))
+	decisionsOf(t, out, 2)
+	awaitTitle(t, func() string { return recordTitle(t, st, 2) }, "two", "startup settled on two")
+	renamed := twoWindows()
+	renamed.windows[1].Title, renamed.all[1].Title = "zwei", "zwei"
+	renamed.settled = map[uint32]string{1: "one", 2: "zwei"}
+	b.Publish(current(renamed))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1}) // decides window 1 only
+	awaitTitle(t, func() string { return recordTitle(t, st, 2) }, "zwei", "Current settled window 2 on zwei during window 1's decide")
+}
+
 // Binding compares a fresh window's title as read, settled or not, and the
 // record keeps its settled title: a window back in a later login session,
 // read once as "(3) two", binds to the record titled two on that title, and
