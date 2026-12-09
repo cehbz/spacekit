@@ -1250,3 +1250,55 @@ func TestAppIsManagedAfterTwoLogins(t *testing.T) {
 		t.Fatalf("Managed(one login) = %v, %v; want unmanaged", m, err)
 	}
 }
+
+// A window whose only binding another window took over (the window server
+// reused its id in that login session) has no binding but keeps its
+// placements and events. Older than the cutoff and among its app's keep most
+// recently bound, it survives Prune, and Prune succeeds and does the rest of
+// its pruning.
+func TestPruneKeepsAnUnboundWindowWithinKeepAndPrunesTheRest(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1", "S2")
+	old := t0.Add(-100 * 24 * time.Hour)
+	oldSession := session.Add(-100 * 24 * time.Hour)
+	if err := s.Apply(arr, oldSession, old, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(7, "S1", full)}}); err != nil {
+		t.Fatal(err)
+	}
+	unbound, err := s.WindowByBinding(oldSession, 7)
+	if err != nil || unbound == 0 {
+		t.Fatalf("window 7 not recorded: %v", err)
+	}
+	if err := s.Apply(arr, oldSession, old, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(8, "S2", half)}}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.WindowByBinding(oldSession, 8)
+	if err != nil || other == 0 {
+		t.Fatalf("window 8 not recorded: %v", err)
+	}
+	// The other window moved, closing a placement version before the cutoff.
+	if err := s.Apply(arr, oldSession, old.Add(time.Hour), "look", []arrangement.Decision{{Kind: arrangement.Adopt, Window: other, Seen: seen(8, "S1", half)}}); err != nil {
+		t.Fatal(err)
+	}
+	// The other window takes id 7 in the same login session: the first has no binding left.
+	if err := s.Bind(arr, oldSession, old.Add(2*time.Hour), "relaunch", []Bound{{Window: other, Seen: seen(7, "S1", half)}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM binding WHERE window_id = ?`, unbound); n != 0 {
+		t.Fatalf("fixture: the first window keeps %d bindings, want none", n)
+	}
+
+	n, err := s.Prune(t0.Add(-90*24*time.Hour), session, 9)
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("Prune deleted %d closed versions, want the other window's one", n)
+	}
+	if kept := windowsOf(t, s, "com.example"); !kept[unbound] || !kept[other] {
+		t.Fatalf("windows kept %v, want %d (unbound, within keep) and %d", kept, unbound, other)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM placement WHERE window_id = ? AND closed_by IS NULL`, unbound); n != 1 {
+		t.Fatalf("the unbound window has %d current placements, want its one", n)
+	}
+}

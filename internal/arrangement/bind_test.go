@@ -503,3 +503,29 @@ func TestBindLiveRecordIsNotACandidate(t *testing.T) {
 		t.Fatalf("got %v, want nothing: the record's window is live", got)
 	}
 }
+
+// At an Air-only login, where no record of the app has a target here, an
+// untitled fresh window and the record last bound in the previous login are
+// one pairing whose advantage over a new window is exactly the margin (recency
+// for no logins missed against the login's new-window score), and it binds
+// beside a second fresh window that binds on its title to a record that
+// missed a login, whose title two older records also hold.
+func TestBindPairingThatBeatsANewWindowByExactlyTheMarginBindsBesideASecondFreshWindow(t *testing.T) {
+	pending(t)
+	p := DefaultParams()
+	if p.Recency[0]-p.NewLogin != p.Margin {
+		t.Fatalf("fixture: recency %v against new-window %v is not the margin %v", p.Recency[0], p.NewLogin, p.Margin)
+	}
+	last := elsewhere(1, "Review")
+	titled := elsewhere(2, "autobrr")
+	titled.Session, titled.Missed = thisSession-2*86400, 1
+	older := []Stored{elsewhere(3, "autobrr"), elsewhere(4, "autobrr")}
+	older[0].Session, older[0].Missed = thisSession-10*86400, 3
+	older[1].Session, older[1].Missed = thisSession-12*86400, 3
+	st := append([]Stored{last, titled}, older...)
+	two := []Seen{fresh(900, "", odd), fresh(901, "autobrr", full)}
+	got := Bind(two, st, thisSession, true, map[uint32]bool{900: true, 901: true}, p)
+	if len(got) != 2 || got[900] != 1 || got[901] != 2 {
+		t.Fatalf("got %v, want 900->1 (advantage exactly the margin) and 901->2 (its title)", got)
+	}
+}

@@ -741,3 +741,52 @@ func TestScreenEmptyTitleNeverSettles(t *testing.T) {
 		t.Fatalf("after two reads with no title the settled title is %q, want one kept", got)
 	}
 }
+
+// The minute's full read of a held window whose title changed with no event
+// of its own publishes Current with the title as read, and leaves the settled
+// title until a second consecutive read agrees on the new one.
+func TestScreenValidationReadPublishesANewTitleAsReadAndSettlesItOnlyWhenTheNextReadAgrees(t *testing.T) {
+	r := titledReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readTitled(t, b, r, out, "one")
+	if got := readTitled(t, b, r, out, "one").settledTitle(1); got != "one" {
+		t.Fatalf("after reads one, one the settled title is %q, want one", got)
+	}
+	r.pic.windows[0].Title, r.pic.all[0].Title = "Inbox", "Inbox" // no window event
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	p := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+	if w, _ := p.window(1); w.Title != "Inbox" || p.settledTitle(1) != "one" {
+		t.Fatalf("after the full read of Inbox: title %q, settled %q; want Inbox as read, one settled", w.Title, p.settledTitle(1))
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 2})
+	p = expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+	if w, _ := p.window(1); w.Title != "Inbox" || p.settledTitle(1) != "Inbox" {
+		t.Fatalf("after a second full read of Inbox: title %q, settled %q; want Inbox, Inbox", w.Title, p.settledTitle(1))
+	}
+}
+
+// A full read taken while the overview is up changes no title: it publishes
+// nothing, and it is no read of the title, so the next read of the new title
+// does not settle it.
+func TestScreenValidationReadDuringTheOverviewChangesNoTitle(t *testing.T) {
+	r := titledReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readTitled(t, b, r, out, "one")
+	readTitled(t, b, r, out, "one")
+	thumbs := testPicture()
+	thumbs.windows[0].Title, thumbs.all[0].Title = "Inbox", "Inbox"
+	thumbs.windows[0].Frame = layout.Rect{X: 40, Y: 40, W: 25, H: 25}
+	thumbs.all = append(thumbs.all, layout.ListedWindow{ID: 9, OwnerName: "WindowManager", Title: "ExposeShieldWindow"})
+	r.pic = thumbs
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	expectNone(t, out, 200*time.Millisecond)
+	r.pic = testPicture()
+	r.pic.windows[0].Title, r.pic.all[0].Title = "Inbox", "Inbox"
+	b.Publish(Tick{Stamp: event.Now(), N: 2})
+	p := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+	if w, _ := p.window(1); w.Title != "Inbox" || p.settledTitle(1) != "one" {
+		t.Fatalf("after an overview read and one full read of Inbox: title %q, settled %q; want Inbox as read, one settled", w.Title, p.settledTitle(1))
+	}
+}
