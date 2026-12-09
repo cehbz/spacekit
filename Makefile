@@ -7,7 +7,7 @@
 # grant on identifier + certificate instead, so it survives rebuilds.
 #
 # One-time setup: scripts/gen-signing-cert.sh, store the .p12 in 1Password
-# (see README "Stable signing").
+# (see docs/signing.md).
 
 CODESIGN_IDENTITY ?= spacekit
 PREFIX ?= $(HOME)/bin
@@ -15,7 +15,7 @@ BINS := spaceswitch spacekeeper
 AGENT := bz.ceh.spacekeeper
 
 # Per-machine signing references (vault/item names) live in a gitignored
-# local file so the public Makefile stays generic. See README "Stable signing".
+# local file so the public Makefile stays generic. See docs/signing.md.
 -include signing.local.mk
 
 export CODESIGN_IDENTITY OP_P12_REF OP_P12PW_REF

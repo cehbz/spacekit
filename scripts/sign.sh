@@ -25,7 +25,7 @@ adhoc() {
 fail() {
   echo "sign.sh: $1" >&2
   echo "  Refusing to ad-hoc sign (would orphan the spaceswitch Accessibility grant)." >&2
-  echo "  Fix: 'op signin' (see README 'Stable signing'), or set ALLOW_ADHOC=1 to sign ad-hoc anyway." >&2
+  echo "  Fix: 'op signin' (see docs/signing.md), or set ALLOW_ADHOC=1 to sign ad-hoc anyway." >&2
   exit 1
 }
 
