@@ -19,5 +19,5 @@
 - **Event stream:** every event the agent sees, from the window server, the system and its own processes, journaled and kept for seven days; `log -events` reads it back.
 
 ## Tests
-- Pending mark: `pending(t)`, called first in a model-level test, skips it unless `RUN_PENDING=1` is in the environment; it is defined in `pending_test.go` in each package with model-level tests (`cmd/spacekeeper` and each tested package under `internal/`).
+- Pending mark: `pending(t)`, called first in a model-level test, skips it unless `RUN_PENDING=1` is in the environment; it is defined in `pending_test.go` in each package whose model-level tests use it.
 - Model-level tests are every existing `*_test.go` in `cmd/spacekeeper` and `internal/`, run with `make test` (`go test ./...`). The `cmd/spacekeeper` tests run the agent's processes on a bus against a scripted window server (`fakeReader`, `fakeOrders`) and a temporary store; the `internal/skylight` tests other than `TestServerFrameFlipsAppKitRectangles` read this Mac's window server and displays. `cmd/spaceswitch` has no tests. A unit test below a domain object's interface goes beside the code in `*_unit_test.go`.
