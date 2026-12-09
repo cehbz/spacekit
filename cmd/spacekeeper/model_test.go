@@ -1601,3 +1601,137 @@ func TestModelUndoKeepsABinding(t *testing.T) {
 		t.Fatalf("after undoing change %d window 12 is bound to record %d, want %d", bind, now, was)
 	}
 }
+
+// A fresh window first read with a loading title, whose reconciliation is
+// held, binds on its full title when the hold releases: the reconciliation
+// takes the Current the validation read published during the hold. Read
+// with the loading title, at its size and space but far from its target, it
+// would be a new window.
+func TestModelHeldFreshWindowBindsOnTheFullTitleReadDuringTheHold(t *testing.T) {
+	st := tempStore(t)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	_, first := lateLogin(2, 200)
+	first.settled = map[uint32]string{2: "two"}
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(first))
+	decisionsOf(t, out1, 1)
+	awaitTitle(t, func() string { return titleIn(t, st, day(7), 2) }, "two", "Current settled on two")
+	b1.Close()
+
+	empty, loading := lateLogin(12, 200)
+	loading.windows[0].Title, loading.all[0].Title = "Loading…", "Loading…"
+	loading.windows[0].Frame = layout.Rect{X: 700, Y: 400, W: 200, H: 200} // its size, far from its target
+	full := loading.clone()
+	full.windows[0].Title, full.all[0].Title = "two", "two" // the validation read: the title as read, not settled
+	b, out := restartModel(t, st, 8)
+	b.Publish(current(empty)) // the login's first reconciliation
+	b.Publish(event.SessionLocked{Stamp: event.Now()})
+	b.Publish(current(loading))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	b.Publish(current(full))
+	expectNone(t, out, 200*time.Millisecond) // held
+	b.Publish(event.SessionUnlocked{Stamp: event.Now()})
+	reconcileOf(t, out, 12)
+	was, _ := st.WindowByBinding(day(7), 2)
+	if now, _ := st.WindowByBinding(day(8), 12); was == 0 || now != was {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", now, was)
+	}
+}
+
+// A window bound while its title is unsettled leaves its record's title as
+// it was: window 2 comes back at its target read once as "Loading…", binds on
+// its frame, and its record stays two.
+func TestModelWindowBoundWithAnUnsettledTitleLeavesTheRecordsTitle(t *testing.T) {
+	st := tempStore(t)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	_, first := lateLogin(2, 200)
+	first.settled = map[uint32]string{2: "two"}
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(first))
+	decisionsOf(t, out1, 1)
+	awaitTitle(t, func() string { return titleIn(t, st, day(7), 2) }, "two", "Current settled on two")
+	b1.Close()
+
+	_, back := lateLogin(12, 200) // at its target
+	back.windows[0].Title, back.all[0].Title = "Loading…", "Loading…"
+	b, out := restartModel(t, st, 8)
+	b.Publish(current(back))
+	reconcileOf(t, out, 12)
+	was, _ := st.WindowByBinding(day(7), 2)
+	if now, _ := st.WindowByBinding(day(8), 12); was == 0 || now != was {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", now, was)
+	}
+	if got := titleIn(t, st, day(8), 12); got != "two" {
+		t.Fatalf("the bound record's title is %q, want two kept while Loading… is unsettled", got)
+	}
+}
+
+// The first run of an agent in a login session whose bindings predate any
+// record of the apps present at it (an agent deployed mid-login) is not the
+// login's first reconciliation: a fresh window that would bind only at a
+// login's new-window score is a new window, and no app is recorded present
+// at the login.
+func TestModelFirstRunInALoginWithEarlierBindingsIsNotALogin(t *testing.T) {
+	st := tempStore(t)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(twoWindows()))
+	decisionsOf(t, out1, 2)
+	settleTitles(t, b1, st, day(7), twoWindows(), 1, 2)
+	b1.Close()
+
+	// An earlier agent's run in login session 8 bound window 1 and recorded
+	// no app's presence.
+	arr := mustArr(t, st, "D1")
+	one, _ := st.WindowByBinding(day(7), 1)
+	a := twoWindows().windows[0]
+	seen := arrangement.Seen{Binding: 1, PID: a.OwnerPID, App: a.OwnerName, Title: a.Title,
+		Placement: arrangement.Placement{Space: "s1", Frame: a.Frame}}
+	if err := st.Bind(arr, day(8), day(8).Add(time.Minute), "startup", []store.Bound{{Window: one, Seen: seen}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.AppRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Window 2 back as 12: its size and space, far from its target, under a
+	// title it never had. It scores above a login's new-window score and
+	// below any other reconciliation's.
+	p := twoWindows()
+	p.windows[1] = layout.LiveWindow{ID: 12, OwnerPID: 21, OwnerName: "B", BundleID: "b.app", Title: "Loading…", Frame: layout.Rect{X: 700, Y: 400, W: 200, H: 200}}
+	p.winSpace = map[uint32]uint64{1: 100, 12: 200}
+	p.all = []layout.ListedWindow{{ID: 1, OwnerName: "A", Title: "one"}, {ID: 12, OwnerName: "B", Title: "Loading…"}}
+	b, out := restartModel(t, st, 8)
+	b.Publish(current(p))
+	ds, _ := reconcileOf(t, out, 12)
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
+		t.Fatalf("window 12: %v, want adopted as a new window", ks)
+	}
+	if was, now := mustWindow(t, st, day(7), 2), mustWindow(t, st, day(8), 12); now == was {
+		t.Fatalf("window 12 bound to window 2's record %d, want a new window", was)
+	}
+	after, err := st.AppRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logins := map[store.App]int{}
+	for _, c := range before {
+		logins[c.App] = c.Logins
+	}
+	for _, c := range after {
+		if c.Logins != logins[c.App] {
+			t.Fatalf("%s present at %d logins, was %d: the agent's first run recorded a login", c.Name, c.Logins, logins[c.App])
+		}
+	}
+}
+
+// mustWindow is the record bound to wid in the login session begun at session.
+func mustWindow(t *testing.T, st *store.Store, session time.Time, wid uint32) int64 {
+	t.Helper()
+	win, err := st.WindowByBinding(session, wid)
+	if err != nil || win == 0 {
+		t.Fatalf("no record bound to %d: %v", wid, err)
+	}
+	return win
+}
