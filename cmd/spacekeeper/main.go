@@ -43,9 +43,9 @@ commands:
             spaces
   log       list recent changes to the arrangement and display disturbances
   undo N    revert change N from the log; the agent puts the windows back
-            at its next decide
+            at its next reconciliation
   owe       mark every window dirty; the agent puts the windows back at its
-            next decide
+            next reconciliation
   place [-space id] W X Y WIDTH HEIGHT
             move or resize window W (needs Accessibility; for on-machine tests)
   apps [-apply]

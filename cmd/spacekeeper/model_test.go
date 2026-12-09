@@ -149,7 +149,7 @@ func TestModelStartupAdoptsCurrent(t *testing.T) {
 	}
 }
 
-func TestModelWindowQuietDecidesThatWindowOnly(t *testing.T) {
+func TestModelWindowQuietReconcilesThatWindowOnly(t *testing.T) {
 	b, out := startModel(t)
 	b.Publish(current(twoWindows()))
 	decisionsOf(t, out, 2)
@@ -358,7 +358,7 @@ func TestModelTrailingSettleAfterPutIsThePuts(t *testing.T) {
 	}
 }
 
-// A lock that begins during a put and outlasts putGrace: the release decides
+// A lock that begins during a put and outlasts putGrace: the release reconciles
 // each pending window by its own cause, the put's window as the put's and the
 // user's settle as the user's.
 func TestModelLockDuringPutOutlastingPutGraceKeepsTheFailedPut(t *testing.T) {
@@ -388,9 +388,9 @@ func TestModelLockDuringPutOutlastingPutGraceKeepsTheFailedPut(t *testing.T) {
 	window2Target(t, st, shrunk)
 }
 
-// A put that ends inside a hold with nothing else pending decides only the
+// A put that ends inside a hold with nothing else pending reconciles only the
 // put's windows when the hold ends.
-func TestModelPutEndedHeldWithNothingPendingDecidesOnlyThePutsWindows(t *testing.T) {
+func TestModelPutEndedHeldWithNothingPendingReconcilesOnlyThePutsWindows(t *testing.T) {
 	b, out := startModelWith(t, tempStore(t), 0)
 	shrunk := failedPutOfWindow2(t, b, out)
 	b.Publish(event.SessionLocked{Stamp: event.Now()})
@@ -409,7 +409,7 @@ func TestModelPutEndedHeldWithNothingPendingDecidesOnlyThePutsWindows(t *testing
 
 // A display change held by sleep stays the system's when a user settle is
 // held after it.
-func TestModelHeldSystemDecideSurvivesALaterHeldUserSettle(t *testing.T) {
+func TestModelHeldSystemReconcileSurvivesALaterHeldUserSettle(t *testing.T) {
 	b, out := startModelWith(t, tempStore(t), 0)
 	b.Publish(current(twoWindows()))
 	decisionsOf(t, out, 2)
@@ -498,7 +498,7 @@ func TestModelLoginBindsByEvidenceAndPuts(t *testing.T) {
 	if ks := kinds[13]; len(ks) != 1 || ks[0] != arrangement.Adopt {
 		t.Fatalf("unknown window 13 %v, want adopt", ks)
 	}
-	for _, wid := range []uint32{11, 12} { // binding marks them dirty: the decide puts them
+	for _, wid := range []uint32{11, 12} { // binding marks them dirty: the reconciliation puts them
 		if ks := kinds[wid]; len(ks) != 1 || ks[0] != arrangement.Put {
 			t.Fatalf("bound window %d %v, want put", wid, ks)
 		}
@@ -524,8 +524,8 @@ func TestModelLoginBindsByEvidenceAndPuts(t *testing.T) {
 	}
 }
 
-// A display run holds decides, and the decide when displays settle puts back
-// a shown window the window server moved, which a decide with no system
+// A display run holds reconciliations, and the reconciliation when displays settle puts back
+// a shown window the window server moved, which a reconciliation with no system
 // cause would adopt.
 func TestModelDisplayRunHoldsThenPutsShownWindow(t *testing.T) {
 	b, out := startModel(t)
@@ -548,7 +548,7 @@ func TestModelDisplayRunHoldsThenPutsShownWindow(t *testing.T) {
 	}
 }
 
-// A cause deferred before the first Current is not decided later.
+// A cause deferred before the first Current is not reconciled later.
 func TestModelStartupDropsEarlierCause(t *testing.T) {
 	b, out := startModel(t)
 	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1}) // no Current yet: held
@@ -557,7 +557,7 @@ func TestModelStartupDropsEarlierCause(t *testing.T) {
 	moved := twoWindows()
 	moved.windows[0].Frame.X = 400
 	b.Publish(current(moved))
-	b.Publish(PutEnded{Stamp: event.Now()}) // nothing was put: no decide, only a release
+	b.Publish(PutEnded{Stamp: event.Now()}) // nothing was put: no reconciliation, only a release
 	expectNone(t, out, 100*time.Millisecond)
 }
 
@@ -572,7 +572,7 @@ func restartModelWith(t *testing.T, st *store.Store, day int, cfg config) (*bus.
 	return restartModelAt(t, st, day, cfg, time.Now)
 }
 
-// restartModelAt is restartModelWith with decides timed by now.
+// restartModelAt is restartModelWith with reconciliations timed by now.
 func restartModelAt(t *testing.T, st *store.Store, day int, cfg config, now func() time.Time) (*bus.Bus, *bus.Subscription) {
 	b := bus.New()
 	out := b.Subscribe("t", TargetChanged{}, PutWanted{})
@@ -626,9 +626,9 @@ func TestModelWindowQuietBindsAgainstRivals(t *testing.T) {
 	}
 }
 
-// Settled displays with every window at its target decide nothing; the
-// display hold has ended, so a later settle is decided.
-func TestModelDisplaySettledWithEverythingInPlaceDecidesNothing(t *testing.T) {
+// Settled displays with every window at its target reconcile nothing; the
+// display hold has ended, so a later settle is reconciled.
+func TestModelDisplaySettledWithEverythingInPlaceReconcilesNothing(t *testing.T) {
 	b, out := startModel(t)
 	b.Publish(current(twoWindows()))
 	decisionsOf(t, out, 2)
@@ -640,7 +640,7 @@ func TestModelDisplaySettledWithEverythingInPlaceDecidesNothing(t *testing.T) {
 	b.Publish(current(moved))
 	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1})
 	if ds := decisionsOf(t, out, 1); ds[0].Seen.Binding != 1 {
-		t.Fatalf("after displays settled: %+v, want window 1 decided", ds[0])
+		t.Fatalf("after displays settled: %+v, want window 1 reconciled", ds[0])
 	}
 }
 
@@ -824,7 +824,7 @@ func oneSpace(f layout.Rect) *snapshot {
 }
 
 // A put whose target space is gone can order nothing: it is a failed put,
-// the mark records the attempt so the tick stops deciding it, and a user
+// the mark records the attempt so the tick stops reconciling it, and a user
 // move of the window adopts it.
 func TestModelPutOntoAGoneSpaceIsAFailedPut(t *testing.T) {
 	st := tempStore(t)
@@ -909,10 +909,10 @@ func fullscreenLogin(t *testing.T, st *store.Store, after *snapshot) (*bus.Bus, 
 	return b2, out2
 }
 
-// decideOf collects the decisions about window wid from the next decide that
+// reconcileOf collects the decisions about window wid from the next reconciliation that
 // has any, and a PutWanted published within 200 ms of them; put is nil when
 // none came.
-func decideOf(t *testing.T, out *bus.Subscription, wid uint32) (ds []arrangement.Decision, put *PutWanted) {
+func reconcileOf(t *testing.T, out *bus.Subscription, wid uint32) (ds []arrangement.Decision, put *PutWanted) {
 	t.Helper()
 	deadline := time.After(2 * time.Second)
 	var settle <-chan time.Time
@@ -993,7 +993,7 @@ func TestModelUserEnteringAndLeavingFullscreenMovesTheTarget(t *testing.T) {
 func TestModelReappearedFullscreenWindowBindsByTitleAndIsClean(t *testing.T) {
 	st := tempStore(t)
 	_, out := fullscreenLogin(t, st, withFullscreen(twoWindows(), 13, "three"))
-	ds, put := decideOf(t, out, 13)
+	ds, put := reconcileOf(t, out, 13)
 	if len(ds) != 1 || ds[0].Kind != arrangement.Clean || put != nil {
 		t.Fatalf("window 13: %v, put wanted %v; want clean and no put", kindsOf(ds), put != nil)
 	}
@@ -1016,7 +1016,7 @@ func TestModelFullscreenWindowOffTargetIsPut(t *testing.T) {
 	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
 	b.Publish(current(withFullscreen(twoWindows(), 3, "three")))
 	b.Publish(DisplayQuiet{Stamp: event.Now()})
-	ds, put := decideOf(t, out, 3)
+	ds, put := reconcileOf(t, out, 3)
 	if ks := kindsOf(ds); len(ks) != 2 || ks[0] != arrangement.Dirty || ks[1] != arrangement.Put || put == nil {
 		t.Fatalf("window 3: %v, put wanted %v; want dirty, put and a put wanted", ks, put != nil)
 	}
@@ -1043,7 +1043,7 @@ func TestModelFullscreenTargetIsPutOntoADisplayShowingAUserSpace(t *testing.T) {
 			after.currentOf["D1"] = c.shown
 			after.current = map[uint64]bool{c.shown: true}
 			_, out := fullscreenLogin(t, tempStore(t), after)
-			ds, put := decideOf(t, out, 13)
+			ds, put := reconcileOf(t, out, 13)
 			if len(ds) != 1 || ds[0].Kind != c.want || ds[0].Want != arrangement.FullscreenOn("D1") {
 				t.Fatalf("window 13: %+v, want %v toward fullscreen on D1", ds, c.want)
 			}
@@ -1062,11 +1062,11 @@ func TestModelFullscreenTargetIsPutOntoADisplayShowingAUserSpace(t *testing.T) {
 func TestModelFailedFullscreenPutKeepsTheTarget(t *testing.T) {
 	st := tempStore(t)
 	b, out := fullscreenLogin(t, st, withNormal(twoWindows(), 13, "three"))
-	if _, put := decideOf(t, out, 13); put == nil {
+	if _, put := reconcileOf(t, out, 13); put == nil {
 		t.Fatal("no put wanted for window 13")
 	}
 	b.Publish(PutEnded{Stamp: event.Now()}) // no attach: Current unchanged
-	ds, put := decideOf(t, out, 13)
+	ds, put := reconcileOf(t, out, 13)
 	if len(ds) != 1 || ds[0].Kind != arrangement.Failed || ds[0].Want != arrangement.FullscreenOn("D1") || put != nil {
 		t.Fatalf("after the put: %+v, put wanted %v; want one failed put toward fullscreen on D1", ds, put != nil)
 	}
@@ -1119,18 +1119,18 @@ func TestModelAWindowNewlyBoundIsPutWhateverAnEarlierBindingTried(t *testing.T) 
 	b, out := restartModel(t, st, 8)
 	first := withLine(testPicture(), lineWindow(12, "LINE", layout.Rect{X: 300, Y: 300, W: 400, H: 600}))
 	b.Publish(current(first))
-	if ds, put := decideOf(t, out, 12); len(ds) == 0 || ds[len(ds)-1].Kind != arrangement.Put || put == nil {
+	if ds, put := reconcileOf(t, out, 12); len(ds) == 0 || ds[len(ds)-1].Kind != arrangement.Put || put == nil {
 		t.Fatalf("window 12: %v, put wanted %v; want it bound and put", kindsOf(ds), put != nil)
 	}
 	b.Publish(PutEnded{Stamp: event.Now()}) // the put did not take: Current unchanged
-	if ds, _ := decideOf(t, out, 12); len(ds) != 1 || ds[0].Kind != arrangement.Failed {
+	if ds, _ := reconcileOf(t, out, 12); len(ds) != 1 || ds[0].Kind != arrangement.Failed {
 		t.Fatalf("after window 12's put: %v, want a failed put", kindsOf(ds))
 	}
 
 	after := withLine(testPicture(), lineWindow(22, "LINE", layout.Rect{X: 700, Y: 200, W: 400, H: 600}))
 	b.Publish(current(after)) // window 12 is gone from the window list
 	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 22})
-	ds, put := decideOf(t, out, 22)
+	ds, put := reconcileOf(t, out, 22)
 	putOrdered := false
 	for _, d := range ds {
 		if d.Kind == arrangement.Failed {
@@ -1190,7 +1190,7 @@ func recordedWindows(t *testing.T, st *store.Store) int {
 	return len(stored)
 }
 
-// A new app's window is not adopted at the first login's first decide: no
+// A new app's window is not adopted at the first login's first reconciliation: no
 // record and no decision.
 func TestModelNewAppsWindowIsNotAdopted(t *testing.T) {
 	st := bareStore(t)
@@ -1202,7 +1202,7 @@ func TestModelNewAppsWindowIsNotAdopted(t *testing.T) {
 	}
 }
 
-// An app present at two logins' first decides is managed from the second:
+// An app present at two logins' first reconciliations is managed from the second:
 // its window is adopted at the second login, and bound and put at the third.
 func TestModelAppPresentAtTwoLoginsIsManagedFromTheSecond(t *testing.T) {
 	st := bareStore(t)
@@ -1237,7 +1237,7 @@ func TestModelAppPresentAtTwoLoginsIsManagedFromTheSecond(t *testing.T) {
 
 // lateLogin is D1 with no windows, then B's window wid alone at its frame
 // on space sp (100 is s1, 200 is s2): an app opened at login after the
-// agent's first decide.
+// agent's first reconciliation.
 func lateLogin(wid uint32, sp uint64) (empty, late *snapshot) {
 	empty = testPicture()
 	empty.windows, empty.winSpace, empty.all = nil, map[uint32]uint64{}, nil
@@ -1248,8 +1248,8 @@ func lateLogin(wid uint32, sp uint64) (empty, late *snapshot) {
 	return empty, late
 }
 
-// An app whose window first appears in a later decide, within 5 minutes of
-// the login's first decide, is present at that login: after two such logins
+// An app whose window first appears in a later reconciliation, within 5 minutes of
+// the login's first reconciliation, is present at that login: after two such logins
 // its window is adopted at the second and bound and put at the third.
 func TestModelAppOpenedSoonAfterLoginIsPresentAtIt(t *testing.T) {
 	st := bareStore(t)
@@ -1286,7 +1286,7 @@ func TestModelAppOpenedSoonAfterLoginIsPresentAtIt(t *testing.T) {
 	}
 }
 
-// testClock is a decide clock a test moves forward.
+// testClock is a reconciliation clock a test moves forward.
 type testClock struct {
 	mu    sync.Mutex
 	at    time.Time
@@ -1306,7 +1306,7 @@ func (c *testClock) advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// waitRead waits until a decide has read the clock.
+// waitRead waits until a reconciliation has read the clock.
 func (c *testClock) waitRead(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -1318,14 +1318,14 @@ func (c *testClock) waitRead(t *testing.T) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("no decide read the clock")
+			t.Fatal("no reconciliation read the clock")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 // An app whose window first appears more than 5 minutes after the login's
-// first decide is not present at that login: after two such logins, its
+// first reconciliation is not present at that login: after two such logins, its
 // window is still not adopted at the third.
 func TestModelAppOpenedLateAfterLoginIsNotPresentAtIt(t *testing.T) {
 	st := bareStore(t)
@@ -1335,7 +1335,7 @@ func TestModelAppOpenedLateAfterLoginIsNotPresentAtIt(t *testing.T) {
 		empty, late := lateLogin(wid, 200)
 		b, out := restartModelAt(t, st, day, defaultConfig(), clock.now)
 		b.Publish(current(empty))
-		clock.waitRead(t) // the login's first decide has run
+		clock.waitRead(t) // the login's first reconciliation has run
 		clock.advance(6 * time.Minute)
 		b.Publish(current(late))
 		b.Publish(WindowQuiet{Stamp: event.Now(), Window: wid})
@@ -1507,10 +1507,10 @@ func TestModelNewWindowsRecordHasNoTitleUntilCurrentSettlesOne(t *testing.T) {
 	awaitTitle(t, func() string { return recordTitle(t, st, 1) }, "one", "Current settled on one")
 }
 
-// A title Current settles for a window the decide is not deciding still
-// reaches that window's record at that decide: titles are refreshed for every
-// window, not only the decided ones.
-func TestModelSettledTitleReachesTheRecordOfAWindowNotDecided(t *testing.T) {
+// A title Current settles for a window the reconciliation is not reconciling still
+// reaches that window's record at that reconciliation: titles are refreshed for every
+// window, not only the reconciled ones.
+func TestModelSettledTitleReachesTheRecordOfAWindowNotReconciled(t *testing.T) {
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	start := twoWindows()
@@ -1522,8 +1522,8 @@ func TestModelSettledTitleReachesTheRecordOfAWindowNotDecided(t *testing.T) {
 	renamed.windows[1].Title, renamed.all[1].Title = "zwei", "zwei"
 	renamed.settled = map[uint32]string{1: "one", 2: "zwei"}
 	b.Publish(current(renamed))
-	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1}) // decides window 1 only
-	awaitTitle(t, func() string { return recordTitle(t, st, 2) }, "zwei", "Current settled window 2 on zwei during window 1's decide")
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1}) // reconciles window 1 only
+	awaitTitle(t, func() string { return recordTitle(t, st, 2) }, "zwei", "Current settled window 2 on zwei during window 1's reconcile")
 }
 
 // Binding compares a fresh window's title as read, settled or not, and the
@@ -1543,12 +1543,12 @@ func TestModelBindingComparesTheTitleAsRead(t *testing.T) {
 
 	empty, back := lateLogin(12, 200)
 	back.windows[0].Title, back.all[0].Title = "(3) two", "(3) two"
-	back.windows[0].Frame = layout.Rect{X: 700, Y: 400, W: 200, H: 200} // its size, far from its target: the title decides
+	back.windows[0].Frame = layout.Rect{X: 700, Y: 400, W: 200, H: 200} // its size, far from its target: the title reconciles
 	b, out := restartModel(t, st, 8)
 	b.Publish(current(empty))
 	b.Publish(current(back))
 	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
-	decideOf(t, out, 12)
+	reconcileOf(t, out, 12)
 	was, _ := st.WindowByBinding(day(7), 2)
 	if now, _ := st.WindowByBinding(day(8), 12); was == 0 || now != was {
 		t.Fatalf("window 12 bound to record %d, want window 2's record %d", now, was)

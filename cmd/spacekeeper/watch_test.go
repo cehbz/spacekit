@@ -36,7 +36,7 @@ func TestPlaceableWindow(t *testing.T) {
 	}
 }
 
-// A decide sees each window on a user space and each titled window
+// A reconciliation sees each window on a user space and each titled window
 // fullscreen on a display. An untitled window on a fullscreen space (a
 // transition's transient, Chrome's toolbar strip) and a window in transit
 // are not seen, so never recorded.

@@ -20,7 +20,7 @@ type WindowQuiet struct {
 }
 
 // DisplayBurstBegan and DisplayQuiet bracket a run of display
-// reconfigurations; the model decides every window when it ends.
+// reconfigurations; the model reconciles every window when it ends.
 type DisplayBurstBegan struct{ event.Stamp }
 type DisplayQuiet struct{ event.Stamp }
 
@@ -56,7 +56,7 @@ type Difference struct {
 	Text string
 }
 
-// TargetChanged is one change to Target: a decide's decisions.
+// TargetChanged is one change to Target: a reconciliation's decisions.
 type TargetChanged struct {
 	event.Stamp
 	Cause     string
@@ -64,7 +64,7 @@ type TargetChanged struct {
 }
 
 // PutWanted asks for dirty windows to be put where they should be, with the
-// Current and spaces the decide ran on.
+// Current and spaces the reconciliation ran on.
 type PutWanted struct {
 	event.Stamp
 	Arr       int64

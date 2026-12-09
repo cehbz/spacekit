@@ -38,7 +38,7 @@ func execSQL(t *testing.T, db *sql.DB, q string) {
 }
 
 // idleModel is a model on st for the login session begun at that day of
-// November 2026, its decides called by the test rather than by events.
+// November 2026, its reconciliations called by the test rather than by events.
 func idleModel(st *store.Store, day int, clock *testClock) *model {
 	m := newModel(bus.New(), st, defaultConfig())
 	m.session = func() time.Time { return time.Date(2026, 11, day, 7, 0, 0, 0, time.UTC) }
@@ -61,34 +61,34 @@ func TestManagedOnlyFailsOnAStoreError(t *testing.T) {
 	}
 }
 
-// The login's first decide stays the first until one completes: a retry
+// The login's first reconciliation stays the first until one completes: a retry
 // after a failure past the login's recording still binds as the login's first
-// decide.
-func TestLoginsFirstDecideIsPendingUntilOneCompletes(t *testing.T) {
+// reconciliation.
+func TestLoginsFirstReconcileIsPendingUntilOneCompletes(t *testing.T) {
 	st, db := faultyStore(t)
 	clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
 	m := idleModel(st, 7, clock)
 	session, all := m.session(), seenWindows(m.pic)
 	execSQL(t, db, `ALTER TABLE arrangement RENAME TO arrangement_gone`)
-	m.decide("startup", nil, false, nil) // records the login, then fails
+	m.reconcile("startup", nil, false, nil) // records the login, then fails
 	execSQL(t, db, `ALTER TABLE arrangement_gone RENAME TO arrangement`)
 	if login, err := m.recordLogin(session, clock.now(), all); err != nil || !login {
-		t.Fatalf("after a failed first decide recordLogin = %v, %v; want the login's first decide", login, err)
+		t.Fatalf("after a failed first reconciliation recordLogin = %v, %v; want the login's first reconciliation", login, err)
 	}
-	m.decide("startup (retry)", nil, false, nil)
+	m.reconcile("startup (retry)", nil, false, nil)
 	if login, err := m.recordLogin(session, clock.now(), all); err != nil || login {
-		t.Fatalf("after a completed decide recordLogin = %v, %v; want a later decide", login, err)
+		t.Fatalf("after a completed reconciliation recordLogin = %v, %v; want a later reconciliation", login, err)
 	}
 }
 
-// A window marked dirty whose app is unmanaged is not decided at the tick:
-// with only it marked, the tick decides nothing; with a managed window marked
-// too, it decides.
+// A window marked dirty whose app is unmanaged is not reconciled at the tick:
+// with only it marked, the tick reconciles nothing; with a managed window marked
+// too, it reconciles.
 func TestTickSkipsMarksOfUnmanagedApps(t *testing.T) {
 	st, _ := faultyStore(t)
 	clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
 	m := idleModel(st, 7, clock)
-	m.decide("startup", nil, false, nil) // adopts windows 1 (A) and 2 (B)
+	m.reconcile("startup", nil, false, nil) // adopts windows 1 (A) and 2 (B)
 	arr, err := st.Arrangement(displaySet(m.pic.spaces))
 	if err != nil {
 		t.Fatal(err)
@@ -98,16 +98,16 @@ func TestTickSkipsMarksOfUnmanagedApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.reads = 0
-	m.decideMarked()
+	m.reconcileMarked()
 	if clock.reads != 0 {
-		t.Fatal("the tick decided with only listed B's window 2 marked")
+		t.Fatal("the tick reconciled with only listed B's window 2 marked")
 	}
 	if _, err := st.OweAll(arr, m.session(), clock.now(), "owe", []uint32{1}); err != nil {
 		t.Fatal(err)
 	}
 	clock.reads = 0
-	m.decideMarked()
+	m.reconcileMarked()
 	if clock.reads == 0 {
-		t.Fatal("the tick did not decide with managed A's window 1 marked")
+		t.Fatal("the tick did not reconcile with managed A's window 1 marked")
 	}
 }

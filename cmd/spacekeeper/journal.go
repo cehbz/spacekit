@@ -102,7 +102,7 @@ func placement(p *arrangement.Placement) string {
 }
 
 // undoCmd reverts one change; the running agent puts the windows back at its
-// next decide.
+// next reconciliation.
 func undoCmd(arg string) error {
 	id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
 	if err != nil {
@@ -121,12 +121,12 @@ func undoCmd(arg string) error {
 	if skipped > 0 {
 		fmt.Printf(", left %d that changed again since", skipped)
 	}
-	fmt.Println("; the agent puts them back at its next decide")
+	fmt.Println("; the agent puts them back at its next reconciliation")
 	return nil
 }
 
 // oweCmd marks every window of the current arrangement dirty; the running
-// agent puts them back at its next decide.
+// agent puts them back at its next reconciliation.
 func oweCmd() error {
 	s, err := readAll()
 	if err != nil {
@@ -145,7 +145,7 @@ func oweCmd() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%d window(s) marked dirty; the agent puts them back at its next decide\n", n)
+	fmt.Printf("%d window(s) marked dirty; the agent puts them back at its next reconciliation\n", n)
 	return nil
 }
 

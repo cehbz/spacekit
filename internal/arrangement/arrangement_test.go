@@ -62,26 +62,26 @@ func wantKinds(t *testing.T, ds []Decision, want ...Kind) {
 	}
 }
 
-func TestDecideFirstSightingAdopts(t *testing.T) {
-	ds := Decide(nil, Look{Windows: []Seen{saw(1, "S1", full)}})
+func TestReconcileFirstSightingAdopts(t *testing.T) {
+	ds := Reconcile(nil, Look{Windows: []Seen{saw(1, "S1", full)}})
 	wantKinds(t, ds, Adopt)
 	if ds[0].Window != 0 {
 		t.Fatalf("a never-seen window has no store identity yet, got %d", ds[0].Window)
 	}
 }
 
-func TestDecideBoundWithoutPlacementAdoptsForTheSameWindow(t *testing.T) {
+func TestReconcileBoundWithoutPlacementAdoptsForTheSameWindow(t *testing.T) {
 	r := Recorded{Window: 7, Binding: 1}
-	ds := Decide([]Recorded{r}, Look{Windows: []Seen{saw(1, "S1", full)}})
+	ds := Reconcile([]Recorded{r}, Look{Windows: []Seen{saw(1, "S1", full)}})
 	wantKinds(t, ds, Adopt)
 	if ds[0].Window != 7 {
 		t.Fatalf("Window = %d, want 7", ds[0].Window)
 	}
 }
 
-func TestDecideInPlaceIsSilent(t *testing.T) {
+func TestReconcileInPlaceIsSilent(t *testing.T) {
 	jitter := layout.Rect{X: 1, Y: 30, W: 1279, H: 1410}
-	ds := Decide([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S1", jitter)}})
+	ds := Reconcile([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S1", jitter)}})
 	wantKinds(t, ds)
 }
 
@@ -93,21 +93,21 @@ func sys(bindings ...uint32) map[uint32]bool {
 	return m
 }
 
-func TestDecideUserChangeMovesTheTarget(t *testing.T) {
-	ds := Decide([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}})
+func TestReconcileUserChangeMovesTheTarget(t *testing.T) {
+	ds := Reconcile([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}})
 	wantKinds(t, ds, Adopt)
 	if ds[0].Window != 101 {
 		t.Fatalf("Window = %d, want 101", ds[0].Window)
 	}
 }
 
-func TestDecideUserMoveToAnotherSpaceMovesTheTarget(t *testing.T) {
-	ds := Decide([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S2", full)}})
+func TestReconcileUserMoveToAnotherSpaceMovesTheTarget(t *testing.T) {
+	ds := Reconcile([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S2", full)}})
 	wantKinds(t, ds, Adopt)
 }
 
-func TestDecideSystemChangeIsDirtyAndPut(t *testing.T) {
-	ds := Decide([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1)})
+func TestReconcileSystemChangeIsDirtyAndPut(t *testing.T) {
+	ds := Reconcile([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1)})
 	wantKinds(t, ds, Dirty, Put)
 	if ds[1].Move || !ds[1].Resize || ds[1].Want.Frame != full {
 		t.Fatalf("on the right space at the wrong frame: resize only: %+v", ds[1])
@@ -117,8 +117,8 @@ func TestDecideSystemChangeIsDirtyAndPut(t *testing.T) {
 	}
 }
 
-func TestDecideSystemMoveToAnotherSpaceIsPutBack(t *testing.T) {
-	ds := Decide([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S2", full)}, System: sys(1)})
+func TestReconcileSystemMoveToAnotherSpaceIsPutBack(t *testing.T) {
+	ds := Reconcile([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S2", full)}, System: sys(1)})
 	wantKinds(t, ds, Dirty, Put)
 	if !ds[1].Move || ds[1].Resize || ds[1].Want.Space != "S1" {
 		t.Fatalf("want a move back to S1 only, got %+v", ds[1])
@@ -131,23 +131,23 @@ func dirtyRec(binding uint32, space string, f layout.Rect, p Progress) Recorded 
 	return r
 }
 
-func TestDecideDirtyAtTargetIsClean(t *testing.T) {
-	ds := Decide([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S1", full)}, System: sys(1)})
+func TestReconcileDirtyAtTargetIsClean(t *testing.T) {
+	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S1", full)}, System: sys(1)})
 	wantKinds(t, ds, Clean)
-	ds = Decide([]Recorded{dirtyRec(1, "S1", full, Attempted)}, Look{Windows: []Seen{saw(1, "S1", full)}})
+	ds = Reconcile([]Recorded{dirtyRec(1, "S1", full, Attempted)}, Look{Windows: []Seen{saw(1, "S1", full)}})
 	wantKinds(t, ds, Clean)
 }
 
-func TestDecideDirtyOffTargetIsPut(t *testing.T) {
-	ds := Decide([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S2", shrunk)}, System: sys(1)})
+func TestReconcileDirtyOffTargetIsPut(t *testing.T) {
+	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S2", shrunk)}, System: sys(1)})
 	wantKinds(t, ds, Put)
 	if !ds[0].Move || !ds[0].Resize || ds[0].Want != (Placement{Space: "S1", Frame: full}) {
 		t.Fatalf("want move and resize to the target, got %+v", ds[0])
 	}
 }
 
-func TestDecideFailedPutIsReportedOnce(t *testing.T) {
-	ds := Decide([]Recorded{dirtyRec(1, "S1", full, Attempted)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1)})
+func TestReconcileFailedPutIsReportedOnce(t *testing.T) {
+	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Attempted)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1)})
 	wantKinds(t, ds, Failed)
 	if ds[0].Want != (Placement{Space: "S1", Frame: full}) || ds[0].Move || ds[0].Resize {
 		t.Fatalf("a failed put names the target and orders nothing: %+v", ds[0])
@@ -157,31 +157,31 @@ func TestDecideFailedPutIsReportedOnce(t *testing.T) {
 	}
 }
 
-func TestDecideUserMoveOfADirtyWindowMovesTheTarget(t *testing.T) {
-	ds := Decide([]Recorded{dirtyRec(1, "S1", full, Attempted)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}})
+func TestReconcileUserMoveOfADirtyWindowMovesTheTarget(t *testing.T) {
+	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Attempted)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}})
 	wantKinds(t, ds, Adopt)
 }
 
-func TestDecideIgnoresRecordedWindowsNotSeen(t *testing.T) {
-	ds := Decide([]Recorded{rec(1, "S1", full)}, Look{})
+func TestReconcileIgnoresRecordedWindowsNotSeen(t *testing.T) {
+	ds := Reconcile([]Recorded{rec(1, "S1", full)}, Look{})
 	wantKinds(t, ds)
 }
 
-func TestDecideRetryPutsAnAttemptedWindowAgain(t *testing.T) {
+func TestReconcileRetryPutsAnAttemptedWindowAgain(t *testing.T) {
 	r := []Recorded{dirtyRec(1, "S1", full, Attempted)}
-	ds := Decide(r, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1), Retry: true})
+	ds := Reconcile(r, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1), Retry: true})
 	wantKinds(t, ds, Put)
 	if ds[0].Move || !ds[0].Resize || ds[0].Want != (Placement{Space: "S1", Frame: full}) {
 		t.Fatalf("want a resize back to the target, got %+v", ds[0])
 	}
-	ds = Decide(r, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1)})
+	ds = Reconcile(r, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1)})
 	wantKinds(t, ds, Failed)
 }
 
 // A dirty window no put has tried yet was marked by an explicit instruction
-// (owe, undo, a reappearance): it is put whatever the cause of the decide.
-func TestDecideUntriedDirtyIsPutWhateverTheCause(t *testing.T) {
-	ds := Decide([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S2", shrunk)}})
+// (owe, undo, a reappearance): it is put whatever the cause of the reconciliation.
+func TestReconcileUntriedDirtyIsPutWhateverTheCause(t *testing.T) {
+	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S2", shrunk)}})
 	wantKinds(t, ds, Put)
 	if !ds[0].Move || !ds[0].Resize || ds[0].Want != (Placement{Space: "S1", Frame: full}) {
 		t.Fatalf("want move and resize to the target, got %+v", ds[0])
@@ -208,9 +208,9 @@ func TestInPlaceComparesForms(t *testing.T) {
 
 // A window whose target is fullscreen on D1 reappears as a normal window: it
 // is dirty, and the put is one move, to fullscreen on D1.
-func TestDecideReappearedNormalWithAFullscreenTargetIsPutToFullscreen(t *testing.T) {
+func TestReconcileReappearedNormalWithAFullscreenTargetIsPutToFullscreen(t *testing.T) {
 	r := Recorded{Window: 101, Binding: 1, Placed: true, Placement: FullscreenOn("D1")}
-	ds := Decide([]Recorded{r}, Look{Windows: []Seen{saw(1, "S1", full)}, System: sys(1)})
+	ds := Reconcile([]Recorded{r}, Look{Windows: []Seen{saw(1, "S1", full)}, System: sys(1)})
 	wantKinds(t, ds, Dirty, Put)
 	if d := ds[1]; !d.Move || d.Resize || d.Want != FullscreenOn("D1") {
 		t.Fatalf("want one move to fullscreen on D1, got %+v", d)

@@ -7,13 +7,13 @@ import (
 
 // Stored is a window as the store last knew it bound: a candidate for
 // binding to a fresh window-server id once that binding is dead. Placement is
-// its open placement in the arrangement being decided when Placed; a candidate
+// its open placement in the arrangement being reconciled when Placed; a candidate
 // recorded only elsewhere, or fullscreen here, offers no frame evidence.
 type Stored struct {
 	Window             int64
 	Bundle, App, Title string
 	Placement
-	Placed  bool   // has an open placement in the arrangement being decided
+	Placed  bool   // has an open placement in the arrangement being reconciled
 	Session int64  // login session (start, unix seconds) of its latest binding; 0 if it has none
 	Binding uint32 // window-server id in that login session
 	Missed  int    // logins since its latest binding in which its app had a bound window
@@ -32,11 +32,11 @@ type Params struct {
 	Size      Curve     // over the larger of the width and height differences
 	Position  Curve     // over the larger edge distance; counts only while Size's term is positive
 	SameSpace float64   // the fresh window is on the candidate's target space
-	NoTarget  float64   // the candidate has no target in the arrangement being decided
+	NoTarget  float64   // the candidate has no target in the arrangement being reconciled
 	Title     float64   // the same title, scaled by how few of the app's stored windows hold it
 	Recency   []float64 // per Missed count, the last for any higher
-	NewLogin  float64   // a fresh window is a new window, in a login's first decide
-	NewOther  float64   // a fresh window is a new window, in any other decide
+	NewLogin  float64   // a fresh window is a new window, in a login's first reconciliation
+	NewOther  float64   // a fresh window is a new window, in any other reconciliation
 	Margin    float64   // a pairing is kept when the best pairing beats the best without it by this much
 }
 
@@ -81,7 +81,7 @@ const positionWithin = 40
 
 // Score is the log-odds that fresh window f is stored window c recreated,
 // summed from the evidence's likelihood ratios: place against c's target in
-// the arrangement being decided (size, position given size, same space, or
+// the arrangement being reconciled (size, position given size, same space, or
 // the ratio for no target here, scaled by how many of the app's windows have
 // one; none when either window is fullscreen), title (unread counts removed,
 // weighted by its rarity among all, the app's stored windows) and recency.
@@ -131,7 +131,7 @@ func Score(f Seen, c Stored, all []Stored, p Params) float64 {
 // this login session (session, its start in unix seconds) is live, since the
 // window server reuses ids across logins. Per app, the fresh windows and the
 // candidates are paired one to one to maximize the summed Score, with "new
-// window" open to every fresh window at p.NewLogin in a login's first decide
+// window" open to every fresh window at p.NewLogin in a login's first reconciliation
 // (login) and p.NewOther otherwise; a pairing is kept only when the best
 // pairing beats the best pairing without it by p.Margin, which weighs both the
 // fresh window's alternatives and the record's other suitors. Each is an

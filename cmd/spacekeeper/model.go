@@ -14,16 +14,16 @@ import (
 	"github.com/cehbz/spacekit/internal/store"
 )
 
-// model decides Current against Target and is the only writer of Target. A
-// WindowQuiet decides that window; a DisplayQuiet decides every window
-// against the arrangement the displays now form; the first Current decides
-// at startup; a PutEnded decides the put's windows; a Tick decides the
-// windows marked dirty with no put tried (owe, undo). It decides on the
+// model reconciles Current against Target and is the only writer of Target. A
+// WindowQuiet reconciles that window; a DisplayQuiet reconciles every window
+// against the arrangement the displays now form; the first Current reconciles
+// at startup; a PutEnded reconciles the put's windows; a Tick reconciles the
+// windows marked dirty with no put tried (owe, undo). It reconciles on the
 // event-kept Current, never on a read. It holds while nothing seen is the
 // user's (locked, asleep, power-off announced), through a display run and
-// while a put runs; a decide that falls inside a hold is taken when the hold
+// while a put runs; a reconciliation that falls inside a hold is taken when the hold
 // ends. A change has a system cause within the grace period after displays
-// settled, when the window reappeared and was bound this decide, or when the
+// settled, when the window reappeared and was bound this reconciliation, or when the
 // window was in a put that ended within putGrace; any other change is the
 // user's.
 type model struct {
@@ -32,10 +32,10 @@ type model struct {
 	st             *store.Store
 	cfg            config
 	session        func() time.Time // the login session's start; tests substitute
-	now            func() time.Time // a decide's time; tests substitute
+	now            func() time.Time // a reconciliation's time; tests substitute
 	pic            *snapshot
 	hold           struct{ locked, asleep, poweringOff, display, putting bool }
-	pending        pendingDecide
+	pending        pendingReconcile
 	putting        []uint32 // the windows of the PutWanted in flight
 	displaySettled time.Time
 	grace          time.Duration   // after displays settle, window changes are the display change's
@@ -47,21 +47,21 @@ type model struct {
 }
 
 // loginState is what the model knows of a login session: when its first
-// decide ran, zero when another run of the agent took it, and whether that
-// decide has yet to complete, so that a retry after a failure is still the
+// reconciliation ran, zero when another run of the agent took it, and whether that
+// reconciliation has yet to complete, so that a retry after a failure is still the
 // login's first.
 type loginState struct {
 	first   time.Time
 	pending bool
 }
 
-// pendingDecide is what holds deferred, per window so that each keeps its own
+// pendingReconcile is the reconciliations a hold deferred, per window so that each keeps its own
 // cause.
-type pendingDecide struct {
+type pendingReconcile struct {
 	cause   string          // the last held cause; "" when nothing is pending
-	all     bool            // a full decide is pending
+	all     bool            // a full reconciliation is pending
 	system  bool            // ... and it has a system cause
-	windows map[uint32]bool // narrowed decides pending: window → its change has a system cause
+	windows map[uint32]bool // narrowed reconciliations pending: window → its change has a system cause
 }
 
 // newModel subscribes at once.
@@ -94,19 +94,19 @@ func (m *model) handle(e event.Event) {
 		m.pic = e.Current
 		if !m.started {
 			m.started = true
-			m.decide("startup", nil, false, nil)
+			m.reconcile("startup", nil, false, nil)
 		}
 	case WindowQuiet:
-		m.decide("window settled", []uint32{e.Window}, time.Since(m.displaySettled) < m.grace, nil)
+		m.reconcile("window settled", []uint32{e.Window}, time.Since(m.displaySettled) < m.grace, nil)
 	case DisplayQuiet:
 		m.hold.display = false
 		m.displaySettled = time.Now()
-		m.decide("display settled", nil, true, nil)
+		m.reconcile("display settled", nil, true, nil)
 	case Tick:
-		m.decideMarked()
+		m.reconcileMarked()
 	case DisplayBurstBegan:
 		m.hold.display = true
-		log.Printf("display change began; decides held")
+		log.Printf("display change began; reconciliations held")
 	case PutEnded:
 		// Current already carries the put's results: the screen published
 		// each before the WindowChanged the putter read it from.
@@ -118,15 +118,15 @@ func (m *model) handle(e event.Event) {
 		for _, id := range ids {
 			m.lastPut[id] = true
 		}
-		if m.pending.cause != "" { // the release decides them, as the put's whatever the grace
+		if m.pending.cause != "" { // the release reconciles them, as the put's whatever the grace
 			if m.pending.windows == nil {
 				m.pending.windows = make(map[uint32]bool, len(ids))
 			}
 			for _, id := range ids {
 				m.pending.windows[id] = true
 			}
-		} else if len(ids) > 0 { // nil would decide all
-			m.decide("put ended", ids, true, nil)
+		} else if len(ids) > 0 { // nil would reconcile all
+			m.reconcile("put ended", ids, true, nil)
 		}
 		m.release()
 	case event.SessionLocked:
@@ -135,36 +135,36 @@ func (m *model) handle(e event.Event) {
 		m.hold.locked = false
 		m.release()
 	case event.ScreensSlept, event.SystemSleeping:
-		m.decide(event.Name(e), nil, false, nil)
+		m.reconcile(event.Name(e), nil, false, nil)
 		m.hold.asleep = true
 	case event.ScreensWoke, event.SystemWoke:
 		m.hold.asleep = false
 		m.release()
 	case event.PoweringOff:
-		m.decide(event.Name(e), nil, false, nil)
+		m.reconcile(event.Name(e), nil, false, nil)
 		m.hold.poweringOff = true
-		log.Printf("holding decides until exit")
+		log.Printf("holding reconciliations until exit")
 	}
 }
 
-// decideMarked decides, as the system's, the windows in Current that are
+// reconcileMarked reconciles, as the system's, the windows in Current that are
 // marked dirty with no put tried (owe, undo): the explicit instruction to put
-// them back. Nothing marked, nothing decided; an unmanaged app's marked
-// window is left alone, as every decide leaves it. A held model skips the tick:
-// Current may show a display set mid-change, and the decide that ends the
+// them back. Nothing marked, nothing reconciled; an unmanaged app's marked
+// window is left alone, as every reconciliation leaves it. A held model skips the tick:
+// Current may show a display set mid-change, and the reconciliation that ends the
 // hold puts marked windows anyway.
-func (m *model) decideMarked() {
+func (m *model) reconcileMarked() {
 	if m.held() {
 		return
 	}
 	arr, err := m.st.Arrangement(displaySet(m.pic.spaces))
 	if err != nil {
-		log.Printf("decide (tick) failed: %v", err)
+		log.Printf("reconcile (tick) failed: %v", err)
 		return
 	}
 	marked, err := m.st.DirtyUntried(arr, m.session())
 	if err != nil {
-		log.Printf("decide (tick) failed: %v", err)
+		log.Printf("reconcile (tick) failed: %v", err)
 		return
 	}
 	isMarked := make(map[uint32]bool, len(marked))
@@ -179,7 +179,7 @@ func (m *model) decideMarked() {
 	}
 	managed, err := m.managedOnly(seen)
 	if err != nil {
-		log.Printf("decide (tick) failed: %v", err)
+		log.Printf("reconcile (tick) failed: %v", err)
 		return
 	}
 	var ids []uint32
@@ -187,7 +187,7 @@ func (m *model) decideMarked() {
 		ids = append(ids, s.Binding)
 	}
 	if len(ids) > 0 {
-		m.decide("tick", ids, true, nil)
+		m.reconcile("tick", ids, true, nil)
 	}
 }
 
@@ -196,33 +196,33 @@ func (m *model) held() bool {
 	return m.pic == nil || h.locked || h.asleep || h.poweringOff || h.display || h.putting
 }
 
-// release takes the decides a hold deferred, each window with its own cause.
+// release takes the reconciliations a hold deferred, each window with its own cause.
 func (m *model) release() {
 	if m.pending.cause == "" || m.held() {
 		return
 	}
 	p := m.pending
-	m.pending = pendingDecide{}
+	m.pending = pendingReconcile{}
 	if p.all {
-		m.decide(p.cause+" (held)", nil, p.system, p.windows)
+		m.reconcile(p.cause+" (held)", nil, p.system, p.windows)
 		return
 	}
 	ids := make([]uint32, 0, len(p.windows))
 	for id := range p.windows {
 		ids = append(ids, id)
 	}
-	m.decide(p.cause+" (held)", ids, false, p.windows)
+	m.reconcile(p.cause+" (held)", ids, false, p.windows)
 }
 
-// decide compares Current's windows (only these ids when given) with Target
-// and applies the outcome. system says the change behind this decide is the
+// reconcile compares Current's windows (only these ids when given) with Target
+// and applies the outcome. system says the change behind this reconciliation is the
 // system's (display change, put); also names windows whose change is the
 // system's; a window bound during it, or in a put that ended within
-// putGrace, is the system's in any case. A full decide with a system cause is
+// putGrace, is the system's in any case. A full reconciliation with a system cause is
 // a display settle, live or released from a hold: a fresh cause, so a window
-// whose put failed is put again. A held decide is recorded per window, and a
+// whose put failed is put again. A held reconciliation is recorded per window, and a
 // system cause is not made the user's by a later held one.
-func (m *model) decide(cause string, only []uint32, system bool, also map[uint32]bool) {
+func (m *model) reconcile(cause string, only []uint32, system bool, also map[uint32]bool) {
 	if m.held() {
 		m.pending.cause = cause
 		if only == nil {
@@ -239,11 +239,11 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 		return
 	}
 	if only == nil {
-		m.pending = pendingDecide{} // a full decide covers any deferred cause
+		m.pending = pendingReconcile{} // a full reconciliation covers any deferred cause
 	}
 	all := seenWindows(m.pic)
 	session, now := m.session(), m.now()
-	fail := func(err error) { log.Printf("decide (%s) failed: %v", cause, err) }
+	fail := func(err error) { log.Printf("reconcile (%s) failed: %v", cause, err) }
 	login, err := m.recordLogin(session, now, all)
 	if err != nil {
 		fail(err)
@@ -281,7 +281,7 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 		return
 	}
 	// Binding weighs every unclaimed window, so a rival outside a narrowed
-	// decide still makes the evidence ambiguous.
+	// reconciliation still makes the evidence ambiguous.
 	recorded, bound, err := m.rebind(arr, session, now, cause, login, recorded, all)
 	if err != nil {
 		fail(err)
@@ -294,7 +294,7 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 			sys[s.Binding] = true
 		}
 	}
-	ds := arrangement.Decide(recorded, arrangement.Look{Windows: seen, System: sys, Retry: only == nil && system})
+	ds := arrangement.Reconcile(recorded, arrangement.Look{Windows: seen, System: sys, Retry: only == nil && system})
 	saved, err := m.st.Spaces(arr)
 	if err != nil {
 		fail(err)
@@ -324,10 +324,10 @@ func (m *model) decide(cause string, only []uint32, system bool, also map[uint32
 		return
 	}
 	m.logins[session.Unix()].pending = false
-	// Every window's settled title, not only the decided ones': a title
-	// settled by a validation read has no event of its own to decide it.
+	// Every window's settled title, not only the reconciled ones': a title
+	// settled by a validation read has no event of its own to reconcile it.
 	if err := m.st.RefreshTitles(session, m.settledSeen(all)); err != nil {
-		log.Printf("decide (%s): titles: %v", cause, err)
+		log.Printf("reconcile (%s): titles: %v", cause, err)
 	}
 	if len(ds) > 0 {
 		m.b.Publish(TargetChanged{Stamp: event.Now(), Cause: cause, Decisions: ds})
@@ -365,7 +365,7 @@ func (m *model) orderable(d arrangement.Decision, resolved map[string]uint64) bo
 
 // rebind binds every seen window no record of this login session claims to the
 // record it recreates, if the evidence is unambiguous. login says this is the
-// login's first decide. It returns the records and the bindings it made; the
+// login's first reconciliation. It returns the records and the bindings it made; the
 // caller treats those windows' changes as the system's. A record is a
 // candidate once its id is absent from the whole window list.
 func (m *model) rebind(arr int64, session, now time.Time, cause string, login bool, recorded []arrangement.Recorded, seen []arrangement.Seen) ([]arrangement.Recorded, map[uint32]bool, error) {
@@ -419,17 +419,17 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login bo
 }
 
 // recordLogin records the apps present at the login session: those with a
-// window seen by a decide within store.PresentWithin of the login's first
-// decide (DESIGN.md, App). It reports whether this decide is that first
-// decide. An agent restart within a login finds what the first run recorded,
+// window seen by a reconciliation within store.PresentWithin of the login's first
+// reconciliation (DESIGN.md, App). It reports whether this reconciliation is that first
+// reconciliation. An agent restart within a login finds what the first run recorded,
 // so it is not a login, and records nothing for it, not knowing when the
-// login's first decide ran. A store error leaves the login undetermined, for
-// the next decide to try again, and the login's first decide stays pending
-// until a decide of the login completes.
+// login's first reconciliation ran. A store error leaves the login undetermined, for
+// the next reconciliation to try again, and the login's first reconciliation stays pending
+// until a reconciliation of the login completes.
 func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (bool, error) {
 	l, known := m.logins[session.Unix()]
 	if !known {
-		isFirst, err := m.st.FirstDecideOfLogin(session)
+		isFirst, err := m.st.FirstReconcileOfLogin(session)
 		if err != nil {
 			return false, fmt.Errorf("login: %w", err)
 		}
