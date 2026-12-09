@@ -105,13 +105,13 @@ func placementText(p arrangement.Placement) string {
 // per failed put.
 func logDecisions(cause string, ds []arrangement.Decision) {
 	var adopted, dirty, put, clean, failed int
-	name := func(s arrangement.Seen) string {
-		t := s.Title
-		if len(t) > 24 {
-			t = t[:24]
+	title := func(s arrangement.Seen) string {
+		if len(s.Title) > 24 {
+			return s.Title[:24]
 		}
-		return s.App + " | " + t
+		return s.Title
 	}
+	name := func(s arrangement.Seen) string { return s.App + " | " + title(s) }
 	var touched []string
 	named := map[uint32]bool{}
 	touch := func(s arrangement.Seen) {
@@ -136,7 +136,8 @@ func logDecisions(cause string, ds []arrangement.Decision) {
 			}
 		case arrangement.Failed:
 			failed++
-			log.Printf("put failed: %s at %s; target %s", name(d.Seen), placementText(d.Seen.Placement), placementText(d.Want))
+			failures.fail(titledFailure("put failed: "+d.Seen.App+" | ", title(d.Seen),
+				fmt.Sprintf(" at %s; target %s", placementText(d.Seen.Placement), placementText(d.Want))))
 		}
 	}
 	if adopted+dirty+put+clean+failed == 0 {

@@ -6,6 +6,7 @@
 package bus
 
 import (
+	"fmt"
 	"log"
 	"reflect"
 	"sync"
@@ -21,6 +22,10 @@ const Depth = 4096
 type Bus struct {
 	mu   sync.Mutex
 	subs []*Subscription
+	// Fail reports a failure line, a subscriber's first dropped event; nil
+	// logs it. Set it before anything publishes. It runs under the full
+	// subscriber's lock, so it must not publish.
+	Fail func(line string)
 }
 
 func New() *Bus { return &Bus{} }
@@ -49,6 +54,14 @@ func (b *Bus) Subscribe(name string, types ...event.Event) *Subscription {
 	b.subs = append(b.subs, s)
 	b.mu.Unlock()
 	return s
+}
+
+func (b *Bus) fail(line string) {
+	if b.Fail == nil {
+		log.Print(line)
+		return
+	}
+	b.Fail(line)
 }
 
 // Close ends every subscription: their channels close once drained.
@@ -102,7 +115,7 @@ func (s *Subscription) push(e event.Event) {
 	case s.ch <- e:
 	default:
 		if s.dropped.Add(1) == 1 {
-			log.Printf("bus: %s fell %d events behind; dropping", s.name, Depth)
+			s.bus.fail(fmt.Sprintf("bus: %s fell %d events behind; dropping", s.name, Depth))
 		}
 	}
 }

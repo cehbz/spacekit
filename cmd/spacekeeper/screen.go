@@ -238,7 +238,7 @@ func (s *screen) readSpaces() {
 		}
 	})
 	if err != nil {
-		log.Printf("screen: reading spaces failed: %v", err)
+		failures.fail(failf("screen: reading spaces failed: %v", err))
 		return
 	}
 	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
@@ -271,7 +271,7 @@ func (s *screen) seed() {
 	var err error
 	s.onMain(func() { fresh, err = s.r.readAll() })
 	if err != nil {
-		log.Printf("screen (startup): read failed: %v", err)
+		failures.fail(failf("screen (startup): read failed: %v", err))
 		return
 	}
 	if layout.OverviewOpen(fresh.all) {
@@ -300,7 +300,7 @@ func (s *screen) validate(cause string) {
 	var err error
 	s.onMain(func() { fresh, err = s.r.readAll() })
 	if err != nil {
-		log.Printf("validate (%s): read failed: %v", cause, err)
+		failures.fail(failf("validate (%s): read failed: %v", cause, err))
 		return
 	}
 	if layout.OverviewOpen(fresh.all) {

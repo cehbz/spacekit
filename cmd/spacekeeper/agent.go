@@ -50,9 +50,17 @@ func runAgent(ctx context.Context, b *bus.Bus, st *store.Store, o watchOptions, 
 	return wg.Wait
 }
 
+// newAgentBus is the agent's bus, its failures sent to the agent's sink.
+func newAgentBus() *bus.Bus {
+	b := bus.New()
+	b.Fail = func(line string) { failures.fail(failf("%s", line)) }
+	return b
+}
+
 func watchCmd(o watchOptions) error {
 	log.SetFlags(0)
 	log.SetOutput(newZoneWriter(log.Writer(), "/etc/localtime"))
+	failures.unified = osLog{}
 	if t, console := login.start(); console {
 		log.Printf("login session began %s (utmpx console)", t.Format("2006-01-02 15:04:05"))
 	} else {
@@ -67,7 +75,7 @@ func watchCmd(o watchOptions) error {
 	if err != nil {
 		return err
 	}
-	b := bus.New()
+	b := newAgentBus()
 	j := newJournal(b, st) // subscribed before the first event is published
 	journalDone := make(chan struct{})
 	go func() {
