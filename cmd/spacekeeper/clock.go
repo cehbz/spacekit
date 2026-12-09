@@ -45,20 +45,23 @@ func (p *pruner) run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if e.(Tick).N%pruneEvery != 0 {
-				continue
-			}
-			now := time.Now()
-			if n, err := p.st.Prune(now.Add(-retention), loginTime(), p.keep); err != nil {
-				log.Printf("prune failed: %v", err)
-			} else if n > 0 {
-				log.Printf("pruned %d placement version(s) older than %d days", n, int(retention.Hours()/24))
-			}
-			if n, err := p.st.PruneStream(now.Add(-streamRetention)); err != nil {
-				log.Printf("prune stream failed: %v", err)
-			} else if n > 0 {
-				log.Printf("pruned %d stream event(s) older than %d days", n, int(streamRetention.Hours()/24))
+			if e.(Tick).N%pruneEvery == 0 {
+				p.prune(time.Now())
 			}
 		}
+	}
+}
+
+// prune trims Target's history and the stream as of now.
+func (p *pruner) prune(now time.Time) {
+	if n, err := p.st.Prune(now.Add(-retention), loginTime(), p.keep); err != nil {
+		failures.fail(failf("prune failed: %v", err))
+	} else if n > 0 {
+		log.Printf("pruned %d placement version(s) older than %d days", n, int(retention.Hours()/24))
+	}
+	if n, err := p.st.PruneStream(now.Add(-streamRetention)); err != nil {
+		failures.fail(failf("prune stream failed: %v", err))
+	} else if n > 0 {
+		log.Printf("pruned %d stream event(s) older than %d days", n, int(streamRetention.Hours()/24))
 	}
 }

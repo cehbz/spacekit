@@ -30,7 +30,7 @@ For each set of displays the agent records where each window of a managed app be
 - A put that does not take is logged as `put failed` and tried again at the next display change.
 - Restoring a window to fullscreen, or taking one out of fullscreen, steps its display with Ctrl+Arrow; each step moves the pointer to that display for about a tenth of a second and back. macOS puts a restored fullscreen space last on its display. A failed return leaves the display on the fullscreen space; switch back by hand.
 
-Log: `~/Library/Logs/spacekeeper/watch.log`. Store: `~/.config/spacekeeper/spacekeeper.db` (SQLite), holding the targets with their history and the journal of events.
+Log: `~/Library/Logs/spacekeeper/watch.log`; its failure lines (a failed reconciliation, prune, read, put or journal write, events the agent's bus dropped for a lagging reader, and the error the agent exits on) also go to the unified log at error level, subsystem `bz.ceh.spacekeeper`, with window titles private: `log show --predicate 'subsystem == "bz.ceh.spacekeeper"'`. Store: `~/.config/spacekeeper/spacekeeper.db` (SQLite), holding the targets with their history and the journal of events.
 
 Config: `~/.config/spacekeeper/config.toml`, optional, read when the agent starts. `unmanaged` lists apps whose windows spacekeeper leaves alone (bundle ids, or names of apps without one), such as `["com.apple.finder", "com.1password.1password"]`; any other app is managed once it has had windows at two logins. `keep` (default 9, at least 1): a window last bound more than 90 days ago is deleted once its app has this many windows bound more recently. Any other key is an error, and the agent won't start.
 

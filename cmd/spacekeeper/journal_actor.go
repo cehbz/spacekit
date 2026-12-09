@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 
 	"github.com/cehbz/spacekit/internal/bus"
 	"github.com/cehbz/spacekit/internal/event"
@@ -43,7 +42,7 @@ func (j *journal) run() {
 			}
 		}
 		if err := j.st.Record(rows); err != nil {
-			log.Printf("journal: %v", err)
+			failures.fail(failf("journal: %v", err))
 		}
 	}
 }

@@ -171,12 +171,12 @@ func (m *model) reconcileMarked() {
 	}
 	arr, err := m.st.Arrangement(displaySet(m.pic.spaces))
 	if err != nil {
-		log.Printf("reconcile (tick) failed: %v", err)
+		failures.fail(failf("reconcile (tick) failed: %v", err))
 		return
 	}
 	marked, err := m.st.DirtyUntried(arr, m.session())
 	if err != nil {
-		log.Printf("reconcile (tick) failed: %v", err)
+		failures.fail(failf("reconcile (tick) failed: %v", err))
 		return
 	}
 	isMarked := make(map[uint32]bool, len(marked))
@@ -191,7 +191,7 @@ func (m *model) reconcileMarked() {
 	}
 	managed, err := m.managedOnly(seen)
 	if err != nil {
-		log.Printf("reconcile (tick) failed: %v", err)
+		failures.fail(failf("reconcile (tick) failed: %v", err))
 		return
 	}
 	var ids []uint32
@@ -255,7 +255,7 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 	}
 	all := seenWindows(m.pic)
 	session, now := m.session(), m.now()
-	fail := func(err error) { log.Printf("reconcile (%s) failed: %v", cause, err) }
+	fail := func(err error) { failures.fail(failf("reconcile (%s) failed: %v", cause, err)) }
 	login, err := m.recordLogin(session, now, all)
 	if err != nil {
 		fail(err)
@@ -339,7 +339,7 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 	// Every window's settled title, not only the reconciled ones': a title
 	// settled by a validation read has no event of its own to reconcile it.
 	if err := m.st.RefreshTitles(session, m.settledSeen(all)); err != nil {
-		log.Printf("reconcile (%s): titles: %v", cause, err)
+		failures.fail(failf("reconcile (%s): titles: %v", cause, err))
 	}
 	if len(ds) > 0 {
 		m.b.Publish(TargetChanged{Stamp: event.Now(), Cause: cause, Decisions: ds})

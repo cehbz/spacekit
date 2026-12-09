@@ -130,7 +130,9 @@ func main() {
 		usage()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "spacekeeper: "+err.Error())
+		// Unstamped on stderr, watch.log under launchd; the agent's also to
+		// the unified log.
+		failureSink{file: log.New(os.Stderr, "", 0), unified: failures.unified}.fail(exitFailure(err))
 		os.Exit(1)
 	}
 }
