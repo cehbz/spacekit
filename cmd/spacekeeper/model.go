@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"strings"
 	"time"
 
@@ -47,12 +48,23 @@ type model struct {
 }
 
 // loginState is what the model knows of a login session: when its first
-// reconciliation ran, zero when another run of the agent took it, and whether that
+// reconciliation ran, zero when another run of the agent took it, whether that
 // reconciliation has yet to complete, so that a retry after a failure is still the
-// login's first.
+// login's first, and the apps with a window at it, which a restarted agent does
+// not know.
 type loginState struct {
 	first   time.Time
 	pending bool
+	present map[store.App]bool
+}
+
+// atLogin reports whether a fresh window of app a reconciled at now is scored
+// at the login's new-window score (DESIGN.md, Binding): in the login's first
+// reconciliation, and for an app with no window at it, within
+// store.PresentWithin of it. An agent restarted within the login has no first
+// reconciliation's time, so every app gets the other score.
+func (l *loginState) atLogin(a store.App, now time.Time) bool {
+	return l.pending || (!l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin && !l.present[a])
 }
 
 // pendingReconcile is the reconciliations a hold deferred, per window so that each keeps its own
@@ -364,11 +376,14 @@ func (m *model) orderable(d arrangement.Decision, resolved map[string]uint64) bo
 }
 
 // rebind binds every seen window no record of this login session claims to the
-// record it recreates, if the evidence is unambiguous. login says this is the
-// login's first reconciliation. It returns the records and the bindings it made; the
-// caller treats those windows' changes as the system's. A record is a
-// candidate once its id is absent from the whole window list.
-func (m *model) rebind(arr int64, session, now time.Time, cause string, login bool, recorded []arrangement.Recorded, seen []arrangement.Seen) ([]arrangement.Recorded, map[uint32]bool, error) {
+// record it recreates, if the evidence is unambiguous. login is what the model
+// knows of the login session, which sets each fresh window's new-window score:
+// the fresh windows scored as at the login and the rest are bound apart, which
+// pairs them as one call would, since binding pairs each app's windows on their
+// own. It returns the records and the bindings it made; the caller treats those
+// windows' changes as the system's. A record is a candidate once its id is
+// absent from the whole window list.
+func (m *model) rebind(arr int64, session, now time.Time, cause string, login *loginState, recorded []arrangement.Recorded, seen []arrangement.Seen) ([]arrangement.Recorded, map[uint32]bool, error) {
 	claimed := make(map[uint32]bool, len(recorded))
 	for _, r := range recorded {
 		claimed[r.Binding] = true
@@ -390,7 +405,16 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login bo
 	for _, l := range m.pic.all {
 		live[l.ID] = true
 	}
-	pairs := arrangement.Bind(fresh, stored, session.Unix(), login, live, arrangement.DefaultParams())
+	var atLogin, other []arrangement.Seen
+	for _, s := range fresh {
+		if login.atLogin(store.App{Bundle: s.Bundle, Name: s.App}, now) {
+			atLogin = append(atLogin, s)
+		} else {
+			other = append(other, s)
+		}
+	}
+	pairs := arrangement.Bind(atLogin, stored, session.Unix(), true, live, arrangement.DefaultParams())
+	maps.Copy(pairs, arrangement.Bind(other, stored, session.Unix(), false, live, arrangement.DefaultParams()))
 	if len(pairs) == 0 {
 		return recorded, nil, nil
 	}
@@ -419,26 +443,27 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login bo
 }
 
 // recordLogin records the apps present at the login session: those with a
-// window seen by a reconciliation within store.PresentWithin of the login's first
-// reconciliation (DESIGN.md, App). It reports whether this reconciliation is that first
-// reconciliation. An agent restart within a login finds what the first run recorded,
-// so it is not a login, and records nothing for it, not knowing when the
-// login's first reconciliation ran. A store error leaves the login undetermined, for
-// the next reconciliation to try again, and the login's first reconciliation stays pending
-// until a reconciliation of the login completes.
-func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (bool, error) {
+// window seen by a reconciliation within store.PresentWithin of the login's
+// first reconciliation (DESIGN.md, App). It returns what the model knows of the
+// login, holding the apps with a window at its first reconciliation. An agent
+// restart within a login finds what the first run recorded, so it is not a
+// login, and records nothing for it, not knowing when the login's first
+// reconciliation ran. A store error leaves the login undetermined, for the next
+// reconciliation to try again, and the login's first reconciliation stays
+// pending until a reconciliation of the login completes.
+func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (*loginState, error) {
 	l, known := m.logins[session.Unix()]
 	if !known {
 		isFirst, err := m.st.FirstReconcileOfLogin(session)
 		if err != nil {
-			return false, fmt.Errorf("login: %w", err)
+			return nil, fmt.Errorf("login: %w", err)
 		}
 		l = &loginState{}
 		if isFirst {
 			l.first, l.pending = now, true
 		}
 	}
-	if !l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin {
+	if within := !l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin; l.pending || within {
 		var apps []store.App
 		present := map[store.App]bool{}
 		for _, s := range all {
@@ -448,14 +473,19 @@ func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (boo
 				apps = append(apps, a)
 			}
 		}
-		if err := m.st.RecordLogin(session, apps); err != nil {
-			return false, fmt.Errorf("login: %w", err)
+		if l.pending {
+			l.present = present
+		}
+		if within {
+			if err := m.st.RecordLogin(session, apps); err != nil {
+				return nil, fmt.Errorf("login: %w", err)
+			}
 		}
 	}
 	if !known {
 		m.logins[session.Unix()] = l
 	}
-	return l.pending, nil
+	return l, nil
 }
 
 // managedOnly drops the windows of unmanaged apps: listed in the config

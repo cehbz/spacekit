@@ -1778,7 +1778,6 @@ func loadingTwo() *snapshot {
 // as 12 two minutes later, at its frame on another space with a loading
 // title, is bound to its record and put home.
 func TestModelWindowOfAnAppAbsentAtTheLoginBindsWithinFiveMinutes(t *testing.T) {
-	pending(t)
 	st := recordedTwo(t)
 	clock := &testClock{at: time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)}
 	b, out := withoutB(t, st, clock)
