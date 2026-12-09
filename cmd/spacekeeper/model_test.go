@@ -1735,3 +1735,159 @@ func mustWindow(t *testing.T, st *store.Store, session time.Time, wid uint32) in
 	}
 	return win
 }
+
+// recordedTwo is a store in which B's window 2, titled two, was recorded at
+// the login of day 7 with its target at its frame on s2.
+func recordedTwo(t *testing.T) *store.Store {
+	t.Helper()
+	st := tempStore(t)
+	_, first := lateLogin(2, 200)
+	first.settled = map[uint32]string{2: "two"}
+	b, out := restartModel(t, st, 7)
+	b.Publish(current(first))
+	decisionsOf(t, out, 1)
+	awaitTitle(t, func() string { return titleIn(t, st, time.Date(2026, 11, 7, 7, 0, 0, 0, time.UTC), 2) }, "two", "Current settled on two")
+	b.Close()
+	return st
+}
+
+// withoutB starts the login of day 8 on clock: its first reconciliation sees
+// A's window 1 alone, and B has no window at it.
+func withoutB(t *testing.T, st *store.Store, clock *testClock) (*bus.Bus, *bus.Subscription) {
+	t.Helper()
+	b, out := restartModelAt(t, st, 8, defaultConfig(), clock.now)
+	b.Publish(current(testPicture()))
+	decisionsOf(t, out, 1) // A's window 1, adopted
+	return b, out
+}
+
+// loadingTwo is A's window 1 with B's window 2 back as 12, at its frame on
+// s1 and read with a loading title, as Discord's main window arrives: with no
+// title evidence it scores above a login's new-window score and below any
+// other reconciliation's.
+func loadingTwo() *snapshot {
+	p := testPicture()
+	p.windows = append(p.windows, layout.LiveWindow{ID: 12, OwnerPID: 21, OwnerName: "B", BundleID: "b.app", Title: "Loading…", Frame: layout.Rect{X: 10, Y: 10, W: 200, H: 200}})
+	p.winSpace[12] = 100
+	p.all = append(p.all, layout.ListedWindow{ID: 12, OwnerName: "B", Title: "Loading…"})
+	return p
+}
+
+// A window of an app with no window at the login's first reconciliation,
+// arriving within 5 minutes of it, is scored as at the login: window 2 back
+// as 12 two minutes later, at its frame on another space with a loading
+// title, is bound to its record and put home.
+func TestModelWindowOfAnAppAbsentAtTheLoginBindsWithinFiveMinutes(t *testing.T) {
+	pending(t)
+	st := recordedTwo(t)
+	clock := &testClock{at: time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)}
+	b, out := withoutB(t, st, clock)
+	clock.advance(2 * time.Minute)
+	b.Publish(current(loadingTwo()))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	ds, put := reconcileOf(t, out, 12)
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Put {
+		t.Fatalf("window 12 two minutes after the login's first reconciliation: %v, want bound and put", ks)
+	}
+	if put == nil || len(put.Decisions) != 1 || put.Decisions[0].Seen.Binding != 12 {
+		t.Fatalf("put wanted %+v, want window 12", put)
+	}
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	if was, now := mustWindow(t, st, day(7), 2), mustWindow(t, st, day(8), 12); now != was {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", now, was)
+	}
+}
+
+// A window of an app with no window at the login's first reconciliation,
+// arriving more than 5 minutes after it, is scored as in any other
+// reconciliation: window 2's loading window 12, six minutes later, is a new
+// window, adopted where it is.
+func TestModelWindowOfAnAppAbsentAtTheLoginIsNewAfterFiveMinutes(t *testing.T) {
+	st := recordedTwo(t)
+	clock := &testClock{at: time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)}
+	b, out := withoutB(t, st, clock)
+	clock.advance(6 * time.Minute)
+	b.Publish(current(loadingTwo()))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	ds, _ := reconcileOf(t, out, 12)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	if was, now := mustWindow(t, st, day(7), 2), mustWindow(t, st, day(8), 12); now == was {
+		t.Fatalf("window 12 six minutes after the login's first reconciliation bound to window 2's record %d, want a new window", was)
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
+		t.Fatalf("window 12: %v, want adopted where it is", ks)
+	}
+}
+
+// A new window of an app that had a window at the login's first
+// reconciliation is scored as in any other reconciliation, within 5 minutes
+// too, as a browser's popup is: B's untitled window 13, two minutes later
+// and 20 points off the size of B's dead window 3 at its place, is a new
+// window, adopted where it is.
+func TestModelNewWindowOfAnAppPresentAtTheLoginIsNewWithinFiveMinutes(t *testing.T) {
+	st := tempStore(t)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	_, first := lateLogin(2, 200)
+	first.windows = append(first.windows, layout.LiveWindow{ID: 3, OwnerPID: 11, OwnerName: "B", BundleID: "b.app", Title: "three", Frame: layout.Rect{X: 400, Y: 300, W: 300, H: 250}})
+	first.winSpace[3] = 100
+	first.all = append(first.all, layout.ListedWindow{ID: 3, OwnerName: "B", Title: "three"})
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(first))
+	decisionsOf(t, out1, 2)
+	settleTitles(t, b1, st, day(7), first, 2, 3)
+	b1.Close()
+
+	// The login of day 8: B's window 2 is back as 12 at its target.
+	back := testPicture()
+	back.windows = append(back.windows, layout.LiveWindow{ID: 12, OwnerPID: 21, OwnerName: "B", BundleID: "b.app", Title: "two", Frame: layout.Rect{X: 10, Y: 10, W: 200, H: 200}})
+	back.winSpace[12] = 200
+	back.all = append(back.all, layout.ListedWindow{ID: 12, OwnerName: "B", Title: "two"})
+	clock := &testClock{at: time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)}
+	b, out := restartModelAt(t, st, 8, defaultConfig(), clock.now)
+	b.Publish(current(back))
+	reconcileOf(t, out, 12)
+	if was, now := mustWindow(t, st, day(7), 2), mustWindow(t, st, day(8), 12); now != was {
+		t.Fatalf("window 12 at the login bound to record %d, want window 2's record %d", now, was)
+	}
+
+	clock.advance(2 * time.Minute)
+	popup := back.clone()
+	popup.windows = append(popup.windows, layout.LiveWindow{ID: 13, OwnerPID: 21, OwnerName: "B", BundleID: "b.app", Frame: layout.Rect{X: 400, Y: 300, W: 320, H: 250}})
+	popup.winSpace[13] = 100
+	popup.all = append(popup.all, layout.ListedWindow{ID: 13, OwnerName: "B"})
+	b.Publish(current(popup))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 13})
+	ds, _ := reconcileOf(t, out, 13)
+	if was, now := mustWindow(t, st, day(7), 3), mustWindow(t, st, day(8), 13); now == was {
+		t.Fatalf("window 13 bound to window 3's record %d, want a new window", was)
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
+		t.Fatalf("window 13: %v, want adopted where it is", ks)
+	}
+}
+
+// An agent restarted within 5 minutes of the login's first reconciliation
+// does not know which apps had a window at it, so every app's new window is
+// scored as in any other reconciliation: window 2's loading window 12,
+// arriving after the restart and two minutes after the login's first
+// reconciliation, is a new window, adopted where it is.
+func TestModelAfterAnAgentRestartSoonAfterLoginAWindowOfAnAppAbsentAtTheLoginIsNew(t *testing.T) {
+	st := recordedTwo(t)
+	clock := &testClock{at: time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)}
+	b1, _ := withoutB(t, st, clock)
+	b1.Close()
+
+	clock.advance(2 * time.Minute)
+	b, out := restartModelAt(t, st, 8, defaultConfig(), clock.now)
+	b.Publish(current(testPicture()))
+	b.Publish(current(loadingTwo()))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	ds, _ := reconcileOf(t, out, 12)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	if was, now := mustWindow(t, st, day(7), 2), mustWindow(t, st, day(8), 12); now == was {
+		t.Fatalf("window 12 after the restart bound to window 2's record %d, want a new window", was)
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
+		t.Fatalf("window 12: %v, want adopted where it is", ks)
+	}
+}
