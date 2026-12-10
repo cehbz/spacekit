@@ -179,7 +179,8 @@ func TestReconcileRetryPutsAnAttemptedWindowAgain(t *testing.T) {
 }
 
 // A dirty window no put has tried yet was marked by an explicit instruction
-// (owe, undo, a reappearance): it is put whatever the cause of the reconciliation.
+// (the dirty command, undo, a reappearance): it is put whatever the cause of
+// the reconciliation.
 func TestReconcileUntriedDirtyIsPutWhateverTheCause(t *testing.T) {
 	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S2", shrunk)}})
 	wantKinds(t, ds, Put)

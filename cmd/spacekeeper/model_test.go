@@ -810,9 +810,9 @@ func TestModelDisplaySettledRetriesAFailedPut(t *testing.T) {
 	}
 }
 
-// owe marks windows dirty with no put tried; the next tick puts them back
-// whatever moved them.
-func TestModelTickPutsWindowsMarkedByOwe(t *testing.T) {
+// The dirty command marks windows dirty with no put tried; the next tick puts
+// them back whatever moved them.
+func TestModelTickPutsWindowsMarkedByTheDirtyCommand(t *testing.T) {
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(twoWindows()))
@@ -820,13 +820,13 @@ func TestModelTickPutsWindowsMarkedByOwe(t *testing.T) {
 	moved := twoWindows()
 	moved.windows[1].Frame.X = 400 // hidden window 2, off target
 	b.Publish(current(moved))
-	if _, err := st.OweAll(mustArr(t, st, displaySet(moved.spaces)), loginTime(), time.Now(), "owe", []uint32{2}); err != nil {
+	if _, err := st.MarkAllDirty(mustArr(t, st, displaySet(moved.spaces)), loginTime(), time.Now(), "dirty", []uint32{2}); err != nil {
 		t.Fatal(err)
 	}
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	tc := expectEvent(t, out, TargetChanged{}, 2*time.Second).(TargetChanged)
 	if len(tc.Decisions) != 1 || tc.Decisions[0].Kind != arrangement.Put || tc.Decisions[0].Seen.Binding != 2 || !tc.Decisions[0].Resize {
-		t.Fatalf("tick after owe: %+v, want a put of window 2 only", tc.Decisions)
+		t.Fatalf("tick after the dirty command: %+v, want a put of window 2 only", tc.Decisions)
 	}
 	pw := expectEvent(t, out, PutWanted{}, 2*time.Second).(PutWanted)
 	if len(pw.Decisions) != 1 || pw.Decisions[0].Seen.Binding != 2 {
@@ -856,7 +856,7 @@ func TestModelPutOntoAGoneSpaceIsAFailedPut(t *testing.T) {
 	decisionsOf(t, out, 2)
 	gone := oneSpace(layout.Rect{X: 10, Y: 10, W: 200, H: 200})
 	b.Publish(current(gone))
-	if _, err := st.OweAll(mustArr(t, st, displaySet(gone.spaces)), loginTime(), time.Now(), "owe", []uint32{2}); err != nil {
+	if _, err := st.MarkAllDirty(mustArr(t, st, displaySet(gone.spaces)), loginTime(), time.Now(), "dirty", []uint32{2}); err != nil {
 		t.Fatal(err)
 	}
 	b.Publish(Tick{Stamp: event.Now(), N: 1})

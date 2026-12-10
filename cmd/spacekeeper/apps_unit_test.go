@@ -53,7 +53,7 @@ func appsStore(t *testing.T) (*store.Store, config) {
 	if err := st.Apply(arr, l2, at, "startup", ds); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.OweAll(arr, l2, at.Add(time.Second), "owe", wids); err != nil {
+	if _, err := st.MarkAllDirty(arr, l2, at.Add(time.Second), "dirty", wids); err != nil {
 		t.Fatal(err)
 	}
 	return st, config{Unmanaged: []string{"com.apple.finder"}, Keep: 9}

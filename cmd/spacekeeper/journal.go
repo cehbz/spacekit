@@ -74,7 +74,7 @@ func summary(e store.Entry) string {
 		counts[ev.Kind]++
 	}
 	var parts []string
-	for _, k := range []string{"adopted", "bound", "dirty", "put", "clean", "failed", "unkept", "undone", "owed", "repaired", "released", "gave up"} {
+	for _, k := range []string{"adopted", "bound", "dirty", "put", "clean", "failed", "unkept", "undone", "repaired", "released", "gave up"} {
 		if counts[k] > 0 {
 			parts = append(parts, k+" "+strconv.Itoa(counts[k]))
 		}
@@ -125,9 +125,9 @@ func undoCmd(arg string) error {
 	return nil
 }
 
-// oweCmd marks every window of the current arrangement dirty; the running
+// dirtyCmd marks every window of the current arrangement dirty; the running
 // agent puts them back at its next reconciliation.
-func oweCmd() error {
+func dirtyCmd() error {
 	s, err := readAll()
 	if err != nil {
 		return err
@@ -141,7 +141,7 @@ func oweCmd() error {
 	if err != nil {
 		return err
 	}
-	n, err := st.OweAll(arr, loginTime(), time.Now(), "manual owe", bindings(seenWindows(s)))
+	n, err := st.MarkAllDirty(arr, loginTime(), time.Now(), "dirty", bindings(seenWindows(s)))
 	if err != nil {
 		return err
 	}

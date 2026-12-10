@@ -152,7 +152,7 @@ func TestTickSkipsMarksOfUnmanagedApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.cfg.Unmanaged = []string{"b.app"}
-	if _, err := st.OweAll(arr, m.session(), clock.now(), "owe", []uint32{2}); err != nil {
+	if _, err := st.MarkAllDirty(arr, m.session(), clock.now(), "dirty", []uint32{2}); err != nil {
 		t.Fatal(err)
 	}
 	clock.reads = 0
@@ -160,7 +160,7 @@ func TestTickSkipsMarksOfUnmanagedApps(t *testing.T) {
 	if clock.reads != 0 {
 		t.Fatal("the tick reconciled with only listed B's window 2 marked")
 	}
-	if _, err := st.OweAll(arr, m.session(), clock.now(), "owe", []uint32{1}); err != nil {
+	if _, err := st.MarkAllDirty(arr, m.session(), clock.now(), "dirty", []uint32{1}); err != nil {
 		t.Fatal(err)
 	}
 	clock.reads = 0

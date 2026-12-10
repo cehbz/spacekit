@@ -101,8 +101,8 @@ type Decision struct {
 // Reconcile compares each seen window with its record. A window with no record
 // or no target is adopted where it is. A window at its target is clean (a
 // decision only when it was dirty). A dirty window off target that no put has
-// tried yet was marked by an explicit instruction (owe, undo, a reappearance)
-// and is put whatever the cause. A window off target changed for a system
+// tried yet was marked by an explicit instruction (the dirty command, undo, a
+// reappearance) and is put whatever the cause. A window off target changed for a system
 // cause (in look.System) is dirty and put, unless a put was already tried,
 // which is a failed put: the target stays and nothing more is ordered until
 // the next cause; look.Retry is that next cause, and the window is put again.
