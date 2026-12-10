@@ -109,3 +109,39 @@ func TestOpenSeedsAppLoginsFromBindingHistory(t *testing.T) {
 		t.Fatalf("Managed(A) = %v, %v; want managed", m, err)
 	}
 }
+
+// A marked record is owed nothing: marking drops its dirty mark, binding it
+// in a later login marks it dirty nowhere, and a prune past the marking
+// change keeps that change, which the mark refers to.
+func TestAMarkedRecordIsOwedNothingAndItsChangeOutlivesPrune(t *testing.T) {
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	r := adoptNew(t, s, arr, 42, "S1", full)
+	if _, err := s.OweAll(arr, session, t0, "owe", []uint32{42}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply(arr, session, t0, "window settled",
+		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM owed WHERE window_id = ?`, r.Window); n != 0 {
+		t.Fatalf("a marked record is dirty in %d arrangement(s), want none", n)
+	}
+	later := session.Add(24 * time.Hour)
+	if err := s.Bind(arr, later, t0.Add(24*time.Hour), "startup", []Bound{{Window: r.Window, Seen: seen(43, "S1", half)}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM owed WHERE window_id = ?`, r.Window); n != 0 {
+		t.Fatalf("a marked record bound again is dirty in %d arrangement(s), want none", n)
+	}
+	rs, err := s.Recorded(arr, later)
+	if err != nil || len(rs) != 1 || rs[0].Binding != 43 || !rs[0].Unkept {
+		t.Fatalf("Recorded = %+v, %v; want the record bound as 43 and marked", rs, err)
+	}
+	if _, err := s.Prune(t0.Add(48*time.Hour), later, 9); err != nil {
+		t.Fatalf("prune past the marking change: %v", err)
+	}
+	if w, err := s.Window(r.Window); err != nil || w.UnkeptBy == 0 {
+		t.Fatalf("after a prune the record is marked by %d (%v), want the mark kept", w.UnkeptBy, err)
+	}
+}

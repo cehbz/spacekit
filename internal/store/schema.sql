@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS change (
 );
 
 -- What a change did to one window: adopted, bound, dirty, put, clean, failed,
--- undone; older rows also owed, repaired, released, gave up.
+-- unkept, undone; older rows also owed, repaired, released, gave up.
 CREATE TABLE IF NOT EXISTS event (
   id        INTEGER PRIMARY KEY,
   change_id INTEGER NOT NULL REFERENCES change(id),
