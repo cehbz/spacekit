@@ -454,8 +454,9 @@ func TestScreenValidateDoesNotReplaceCurrent(t *testing.T) {
 }
 
 // settleOne gives window 1 two event reads at its seed frame titled "one",
-// settling its title, and drains the CurrentChanged and WindowChanged each
-// read publishes.
+// settling its title, then two full reads of the unchanged session, settling
+// its kind, and a space switch as a synchronisation point; it drains what
+// they publish.
 func settleOne(t *testing.T, b *bus.Bus, r *fakeReader, out *bus.Subscription) {
 	t.Helper()
 	r.windows = map[uint32]layout.LiveWindow{1: {ID: 1, OwnerPID: 10, OwnerName: "A", Title: "one", Frame: layout.Rect{X: 0, Y: 0, W: 100, H: 100}}}
@@ -464,6 +465,17 @@ func settleOne(t *testing.T, b *bus.Bus, r *fakeReader, out *bus.Subscription) {
 		b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
 		expectEvent(t, out, CurrentChanged{}, time.Second)
 		expectEvent(t, out, WindowChanged{}, time.Second)
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	b.Publish(event.SpaceSwitched{Stamp: event.Now()})
+	expectEvent(t, out, CurrentChanged{}, time.Second)
+	for {
+		select {
+		case <-out.C():
+		case <-time.After(200 * time.Millisecond):
+			return
+		}
 	}
 }
 
@@ -873,18 +885,43 @@ func kindReader() *fakeReader {
 		spaces: map[uint32][]uint64{1: {100}, 3: {100}}, ax: map[int]map[uint32]string{10: listsNone}}
 }
 
-// readKind reads window 1 with A's Accessibility list answering lists, or
-// failing with err when err is set: the read that follows one of the
-// window's events. It returns the Current the read publishes.
-func readKind(t *testing.T, b *bus.Bus, r *fakeReader, out *bus.Subscription, lists map[uint32]string, err error) *snapshot {
-	t.Helper()
+// scriptAX has A's Accessibility list answer lists, or fail with err when
+// err is set.
+func scriptAX(r *fakeReader, lists map[uint32]string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.ax[10] = lists
 	r.axErr = nil
 	if err != nil {
 		r.axErr = map[int]error{10: err}
 	}
-	b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
-	return expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+}
+
+// readKind takes the minute's full read with A's Accessibility list
+// answering lists, or failing with err when err is set, and returns Current
+// as published after it.
+func readKind(t *testing.T, b *bus.Bus, r *fakeReader, out *bus.Subscription, lists map[uint32]string, err error) *snapshot {
+	t.Helper()
+	scriptAX(r, lists, err)
+	return tickAndSync(t, b, out)
+}
+
+// tickAndSync takes the minute's full read, then a space switch as a
+// synchronisation point, since a full read that changes nothing publishes
+// nothing; it returns the last Current published.
+func tickAndSync(t *testing.T, b *bus.Bus, out *bus.Subscription) *snapshot {
+	t.Helper()
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	b.Publish(event.SpaceSwitched{Stamp: event.Now()})
+	c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+	for {
+		select {
+		case e := <-out.C():
+			c = e.(CurrentChanged).Current
+		case <-time.After(200 * time.Millisecond):
+			return c
+		}
+	}
 }
 
 // wantKind fails unless window 1's settled kind in p is want.
@@ -994,18 +1031,22 @@ func TestScreenKindSettlesWhenTwoConsecutiveReadsAgree(t *testing.T) {
 	wantKind(t, readKind(t, b, r, out, listsSiblingOnly, nil), kindNotStandard, "reads not standard, not standard")
 }
 
-// The minute's full read checks the kind of every window on a shown space:
-// one that agrees with the read that followed the window's last event
-// settles its kind, and Current is published with it.
-func TestScreenValidationReadAgreeingWithTheLastReadSettlesTheKind(t *testing.T) {
+// Only the minute's full read checks a window's kind: reads that follow
+// the window's events check nothing, however many agree.
+func TestScreenAReadFollowingAWindowsEventChecksNoKind(t *testing.T) {
+	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
-	readKind(t, b, r, out, listsNone, nil)
-	readKind(t, b, r, out, listsNone, nil) // window 1's title settles: the full read below settles nothing but the kind
-	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindUnknown, "one read listing it as standard")
-	b.Publish(Tick{Stamp: event.Now(), N: 1}) // the full read: same spaces and frames, A still listing window 1 as standard
-	wantKind(t, expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current, kindStandard, "the full read agreed")
+	scriptAX(r, listsOneStandard, nil)
+	var c *snapshot
+	for i := 0; i < 3; i++ {
+		b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
+		c = expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+	}
+	wantKind(t, c, kindUnknown, "three reads following its events, each listing it as standard")
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindUnknown, "one full read listing it as standard")
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "two full reads listing it as standard")
 }
 
 // A full read taken while Mission Control is up checks no kind: it is no
