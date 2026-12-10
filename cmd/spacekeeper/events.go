@@ -42,6 +42,15 @@ type WindowChanged struct {
 	Gone       bool
 }
 
+// KindSettled: a window's settled kind in Current changed, to standard or
+// not standard (DESIGN.md, Current). It follows the CurrentChanged carrying
+// it; the settler takes it as a change to the window.
+type KindSettled struct {
+	event.Stamp
+	Window   uint32
+	Standard bool
+}
+
 // SpaceShown: a display now shows another space, as the space list read on
 // a space event reports it.
 type SpaceShown struct {

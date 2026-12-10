@@ -177,6 +177,8 @@ int sk_window_ax_role(int pid, uint32_t wid, char *role, char *subrole, int n);
 int sk_set_window_frame(int pid, uint32_t wid, double x, double y, double w, double h);
 int sk_set_window_fullscreen(int pid, uint32_t wid, int on);
 CFDataRef sk_window_titles(int pid);
+int sk_ax_trusted(void);
+CFDataRef sk_window_subroles(int pid, int *axerr);
 */
 import "C"
 
@@ -443,6 +445,39 @@ func WindowAXRole(pid int, wid uint32) (role, subrole string, ok bool) {
 	var r, s [128]C.char
 	rc := C.sk_window_ax_role(C.int(pid), C.uint32_t(wid), &r[0], &s[0], C.int(len(r)))
 	return C.GoString(&r[0]), C.GoString(&s[0]), rc == 0
+}
+
+// ErrAXUntrusted is an Accessibility read by a process without the
+// Accessibility grant (AXIsProcessTrusted false).
+var ErrAXUntrusted = errors.New("not trusted for Accessibility")
+
+// WindowSubroles is an app's Accessibility window list: each window it
+// lists, by CGWindowID, with the subrole its app reports ("" when unset),
+// such as AXStandardWindow. An app lists only the windows on a shown space.
+// The error is ErrAXUntrusted without the Accessibility grant, and names the
+// AXError when the app's list, or a window's subrole other than an unset one,
+// cannot be read. Main thread only.
+func WindowSubroles(pid int) (map[uint32]string, error) {
+	var axerr C.int
+	d := C.sk_window_subroles(C.int(pid), &axerr)
+	if d == 0 {
+		if C.sk_ax_trusted() == 0 {
+			return nil, ErrAXUntrusted
+		}
+		return nil, fmt.Errorf("AXError %d listing the windows of pid %d", int(axerr), pid)
+	}
+	var entries []struct {
+		ID      uint64 `plist:"id"`
+		Subrole string `plist:"subrole"`
+	}
+	if err := decodeData(d, "AX window list", &entries); err != nil {
+		return nil, err
+	}
+	out := make(map[uint32]string, len(entries))
+	for _, e := range entries {
+		out[uint32(e.ID)] = e.Subrole
+	}
+	return out, nil
 }
 
 // WindowParent is the window the window server has wid attached to (a sheet's

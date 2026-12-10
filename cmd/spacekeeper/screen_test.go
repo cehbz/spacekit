@@ -896,7 +896,6 @@ func wantKind(t *testing.T, p *snapshot, want windowKind, after string) {
 }
 
 func TestScreenAWindowItsAppListsAsAStandardWindowReadsAsStandard(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -905,7 +904,6 @@ func TestScreenAWindowItsAppListsAsAStandardWindowReadsAsStandard(t *testing.T) 
 }
 
 func TestScreenAWindowItsAppListsWithAnotherSubroleReadsAsNotStandard(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -916,7 +914,6 @@ func TestScreenAWindowItsAppListsWithAnotherSubroleReadsAsNotStandard(t *testing
 // Chrome's bookmarks-bar strips: the app lists its window on the space and
 // omits the strip.
 func TestScreenAWindowOmittedWhileASiblingOnItsSpaceIsListedReadsAsNotStandard(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -928,7 +925,6 @@ func TestScreenAWindowOmittedWhileASiblingOnItsSpaceIsListedReadsAsNotStandard(t
 // window: two such reads settle no kind, and one between two reads listing
 // it as standard breaks their run.
 func TestScreenAnAppListingNoneOfItsWindowsOnTheSpaceLeavesTheKindUnknown(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -947,7 +943,6 @@ var errCannotComplete = errors.New("AXError -25204")
 // An Accessibility error says nothing of the window, as an app listing none
 // of its windows says nothing.
 func TestScreenAnAccessibilityErrorLeavesTheKindUnknown(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -963,7 +958,6 @@ func TestScreenAnAccessibilityErrorLeavesTheKindUnknown(t *testing.T) {
 // space: an app listing only a window of it on the other display's shown
 // space says nothing of the window.
 func TestScreenASiblingListedOnAnotherSpaceSaysNothingOfAnOmittedWindow(t *testing.T) {
-	pending(t)
 	p := testPicture() // window 1 on s1, which D1 shows; D2 shows s9 with A's window 4
 	p.spaces = append(p.spaces, layout.SavedSpace{UUID: "s9", DisplayUUID: "D2"})
 	p.displays = append(p.displays, layout.CurrentDisplay{UUID: "D2", Spaces: []layout.CurrentSpace{{ID: 900, UUID: "s9"}}})
@@ -989,7 +983,6 @@ func TestScreenASiblingListedOnAnotherSpaceSaysNothingOfAnOmittedWindow(t *testi
 // A kind settles once two consecutive reads agree on it; a read that
 // disagrees leaves the earlier settled kind.
 func TestScreenKindSettlesWhenTwoConsecutiveReadsAgree(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -1005,7 +998,6 @@ func TestScreenKindSettlesWhenTwoConsecutiveReadsAgree(t *testing.T) {
 // one that agrees with the read that followed the window's last event
 // settles its kind, and Current is published with it.
 func TestScreenValidationReadAgreeingWithTheLastReadSettlesTheKind(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -1019,7 +1011,6 @@ func TestScreenValidationReadAgreeingWithTheLastReadSettlesTheKind(t *testing.T)
 // A full read taken while Mission Control is up checks no kind: it is no
 // check, so it neither settles the kind nor breaks a run.
 func TestScreenValidationReadDuringTheOverviewChecksNoKind(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -1040,7 +1031,6 @@ func TestScreenValidationReadDuringTheOverviewChecksNoKind(t *testing.T) {
 // Without the Accessibility grant every check is unknown: settled kinds stay
 // as they were, and the agent reports the lost grant once, as a failure.
 func TestScreenALostAccessibilityGrantIsOneFailureAndChangesNoKind(t *testing.T) {
-	pending(t)
 	_, u := captureFailures(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})

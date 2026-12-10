@@ -169,3 +169,56 @@ int sk_set_window_fullscreen(int pid, uint32_t wid, int on) {
 	CFRelease(app);
 	return rc;
 }
+
+// Whether this process holds the Accessibility grant.
+int sk_ax_trusted(void) { return AXIsProcessTrusted() ? 1 : 0; }
+
+// The windows an app lists through Accessibility, as a plist array of
+// {id, subrole} dicts keyed by CGWindowID, subrole "" when unset. An app
+// lists only the windows on a shown space. Returns NULL with *axerr set to
+// the AXError when the app's window list cannot be read (a hung app answers
+// kAXErrorCannotComplete; a process without the grant kAXErrorAPIDisabled),
+// or any window's subrole cannot: a window with no subrole
+// (kAXErrorNoValue, kAXErrorAttributeUnsupported) is listed with "", any
+// other error fails the whole list, since it says nothing of the window. The
+// app has 0.5 s to answer each request, not AX's default of several seconds,
+// since the caller runs on the main thread.
+CFDataRef sk_window_subroles(int pid, int *axerr) {
+	*axerr = 0;
+	AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+	if (!app) {
+		*axerr = kAXErrorFailure;
+		return NULL;
+	}
+	AXUIElementSetMessagingTimeout(app, 0.5);
+	CFArrayRef windows = NULL;
+	AXError err = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, (CFTypeRef *)&windows);
+	if (err != kAXErrorSuccess || !windows) {
+		*axerr = err != kAXErrorSuccess ? err : kAXErrorFailure;
+		CFRelease(app);
+		return NULL;
+	}
+	NSMutableArray *out = [NSMutableArray array];
+	for (CFIndex i = 0; i < CFArrayGetCount(windows); i++) {
+		AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
+		CGWindowID wid = 0;
+		if (_AXUIElementGetWindow(w, &wid) != kAXErrorSuccess || wid == 0) continue;
+		AXUIElementSetMessagingTimeout(w, 0.5);
+		NSString *subrole = @"";
+		CFTypeRef v = NULL;
+		AXError serr = AXUIElementCopyAttributeValue(w, kAXSubroleAttribute, &v);
+		if (serr == kAXErrorSuccess && v) {
+			if (CFGetTypeID(v) == CFStringGetTypeID()) subrole = [NSString stringWithString:(__bridge NSString *)v];
+			CFRelease(v);
+		} else if (serr != kAXErrorSuccess && serr != kAXErrorNoValue && serr != kAXErrorAttributeUnsupported) {
+			*axerr = serr;
+			CFRelease(windows);
+			CFRelease(app);
+			return NULL;
+		}
+		[out addObject:@{@"id": @(wid), @"subrole": subrole}];
+	}
+	CFRelease(windows);
+	CFRelease(app);
+	return CFPropertyListCreateData(NULL, (__bridge CFTypeRef)out, kCFPropertyListXMLFormat_v1_0, 0, NULL);
+}

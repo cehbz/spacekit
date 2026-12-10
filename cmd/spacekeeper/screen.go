@@ -28,7 +28,10 @@ type reader interface {
 
 // errAXUntrusted is an Accessibility list read without the Accessibility
 // grant (AXIsProcessTrusted false).
-var errAXUntrusted = errors.New("not trusted for Accessibility")
+var errAXUntrusted = skylight.ErrAXUntrusted
+
+// axStandardWindow is the subrole an app gives a standard window.
+const axStandardWindow = "AXStandardWindow"
 
 type liveReader struct{}
 
@@ -36,7 +39,7 @@ func (liveReader) readAll() (*snapshot, error)                            { retu
 func (liveReader) window(wid uint32) (layout.LiveWindow, []uint64, error) { return readWindow(wid) }
 func (liveReader) spaceList() ([]skylight.Display, error)                 { return skylight.ManagedDisplaySpaces() }
 func (liveReader) visibleFrame(uuid string) (layout.Rect, error)          { return liveVisibleFrame(uuid) }
-func (liveReader) axList(pid int) (map[uint32]string, error)              { return nil, nil }
+func (liveReader) axList(pid int) (map[uint32]string, error)              { return skylight.WindowSubroles(pid) }
 
 // screen keeps Current from the window server's events and publishes it by
 // value after every change. It owns the per-window request set, kept at
@@ -52,8 +55,10 @@ type screen struct {
 	set                      watched
 	pending                  map[uint32]*layout.LiveWindow // last validation's differences: the window as read, nil when gone
 	pendingSpace             map[uint32]uint64
-	pendingGone              map[uint32]bool   // listed windows the last validation's read did not list
-	lastTitle                map[uint32]string // each window's title at its latest read
+	pendingGone              map[uint32]bool       // listed windows the last validation's read did not list
+	lastTitle                map[uint32]string     // each window's title at its latest read
+	lastKind                 map[uint32]windowKind // each window's kind at its latest check
+	axLost                   bool                  // the latest Accessibility list was read without the grant
 	sendFailing, overflowing bool
 }
 
@@ -115,7 +120,8 @@ func (s *screen) handle(e event.Event) {
 // its listing and takes the read's space and frame; one Current does not hold
 // is not placed and leaves all. A held window read on no known space is in
 // transit. A window that is not placeable is removed. A read the window list
-// answered is a read of the window's title.
+// answered is a read of the window's title and, when its space is shown, a
+// check of its kind.
 func (s *screen) readOne(wid uint32) {
 	var w layout.LiveWindow
 	var spaces []uint64
@@ -180,7 +186,11 @@ func (s *screen) readOne(wid uint32) {
 		}
 		s.request()
 	}
+	settled := titleRead && s.checkKind(s.pic, w, map[int]map[uint32]string{})
 	s.publish(WindowChanged{Stamp: event.Now(), Window: wid, Space: s.pic.winSpace[wid], Fullscreen: s.pic.fsWindow[wid], Frame: w.Frame})
+	if settled {
+		s.kindsSettled([]uint32{wid})
+	}
 }
 
 // transit takes a held window off its space between a detach and the attach
@@ -222,6 +232,8 @@ func (s *screen) remove(wid uint32, listed bool) {
 	delete(s.pic.fsSpaceOf, wid)
 	delete(s.pic.settled, wid)
 	delete(s.lastTitle, wid)
+	delete(s.pic.kinds, wid)
+	delete(s.lastKind, wid)
 	for i := range s.pic.windows {
 		if s.pic.windows[i].ID == wid {
 			s.pic.windows = append(s.pic.windows[:i], s.pic.windows[i+1:]...)
@@ -288,7 +300,9 @@ func (s *screen) seed() {
 	}
 	s.pic = fresh
 	s.pic.settled = map[uint32]string{}
+	s.pic.kinds = map[uint32]windowKind{}
 	s.lastTitle = map[uint32]string{}
+	s.lastKind = map[uint32]windowKind{}
 	s.request()
 	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
 }
@@ -302,7 +316,8 @@ func (s *screen) seed() {
 // overview shows thumbnails, compares nothing and leaves the previous
 // validation's differences standing, so consecutive validations span it.
 // A window read on a space Current does not know waits for the space event.
-// A compared read is a read of the title of every window Current holds.
+// A compared read is a read of the title of every window Current holds, and
+// a check of the kind of every one of them on a shown space.
 func (s *screen) validate(cause string) {
 	var fresh *snapshot
 	var err error
@@ -351,7 +366,12 @@ func (s *screen) validate(cause string) {
 		}
 		delete(s.pending, d.window)
 	}
-	s.readTitles(fresh)
+	titled := s.readTitles(fresh)
+	settled := s.checkKinds(fresh)
+	if titled || len(settled) > 0 {
+		s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
+	}
+	s.kindsSettled(settled)
 	s.unlist(cause, fresh)
 }
 
@@ -369,9 +389,9 @@ func (s *screen) readTitle(wid uint32, title string) bool {
 }
 
 // readTitles takes fresh, a full read, as a read of the title of every
-// window Current holds: Current takes the title as read, and is published
-// when a title changed or settled.
-func (s *screen) readTitles(fresh *snapshot) {
+// window Current holds: Current takes the title as read. It reports whether
+// a title changed or settled, for the caller to publish Current.
+func (s *screen) readTitles(fresh *snapshot) bool {
 	changed := false
 	for i := range s.pic.windows {
 		w := &s.pic.windows[i]
@@ -380,8 +400,103 @@ func (s *screen) readTitles(fresh *snapshot) {
 			w.Title = f.Title
 		}
 	}
-	if changed {
-		s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
+	return changed
+}
+
+// checkKinds takes fresh, a full read, as a check of the kind of every
+// window Current holds that fresh reads on a shown space, asking each app
+// for its Accessibility list once. It returns the windows whose settled kind
+// changed.
+func (s *screen) checkKinds(fresh *snapshot) []uint32 {
+	lists := map[int]map[uint32]string{}
+	var settled []uint32
+	for _, w := range s.pic.windows {
+		if f, ok := fresh.window(w.ID); ok && s.checkKind(fresh, f, lists) {
+			settled = append(settled, w.ID)
+		}
+	}
+	return settled
+}
+
+// checkKind takes a read of window w, placed in p as the read found it, as
+// a check of its kind when p shows its space: Accessibility lists a window
+// only while its space is shown, so a window on a hidden space is not
+// checked. The kind settles once two consecutive checks agree on standard or
+// not standard; an unknown check breaks a run and leaves the settled kind.
+// lists holds the read's Accessibility lists, one per app. It reports
+// whether the settled kind changed.
+func (s *screen) checkKind(p *snapshot, w layout.LiveWindow, lists map[int]map[uint32]string) bool {
+	sp, placed := p.spaceOf(w.ID)
+	if !placed || !p.current[sp] {
+		return false
+	}
+	k := kindIn(p, w, s.appList(w.OwnerPID, lists))
+	prev, checked := s.lastKind[w.ID]
+	s.lastKind[w.ID] = k
+	if !checked || prev != k || k == kindUnknown || s.pic.kinds[w.ID] == k {
+		return false
+	}
+	s.pic.kinds[w.ID] = k
+	return true
+}
+
+// appList is app pid's Accessibility list for one read, asked of the app
+// once per read and kept in lists; nil when the list could not be read,
+// which leaves every kind it would answer unknown. A list read without the
+// Accessibility grant is a failure, reported once each time the grant is
+// lost.
+func (s *screen) appList(pid int, lists map[int]map[uint32]string) map[uint32]string {
+	if l, asked := lists[pid]; asked {
+		return l
+	}
+	var l map[uint32]string
+	var err error
+	s.onMain(func() { l, err = s.r.axList(pid) })
+	untrusted := errors.Is(err, errAXUntrusted)
+	switch {
+	case untrusted && !s.axLost:
+		failures.fail(failf("screen: no Accessibility grant: window kinds are unknown until it returns"))
+	case !untrusted && s.axLost:
+		log.Printf("screen: Accessibility grant back")
+	}
+	s.axLost = untrusted
+	if err != nil {
+		l = nil
+	}
+	lists[pid] = l
+	return l
+}
+
+// kindIn is window w's kind by its app's Accessibility list, read while p
+// shows w's space: standard when the list gives it subrole AXStandardWindow,
+// not standard when it gives another subrole, or omits w while listing
+// another window of the app that p has on w's space; unknown otherwise.
+func kindIn(p *snapshot, w layout.LiveWindow, list map[uint32]string) windowKind {
+	if subrole, listed := list[w.ID]; listed {
+		if subrole == axStandardWindow {
+			return kindStandard
+		}
+		return kindNotStandard
+	}
+	sp, _ := p.spaceOf(w.ID)
+	for _, o := range p.windows {
+		if o.ID == w.ID || o.OwnerPID != w.OwnerPID {
+			continue
+		}
+		if osp, placed := p.spaceOf(o.ID); placed && osp == sp {
+			if _, listed := list[o.ID]; listed {
+				return kindNotStandard
+			}
+		}
+	}
+	return kindUnknown
+}
+
+// kindsSettled publishes a KindSettled for each window, after the Current
+// that carries its settled kind.
+func (s *screen) kindsSettled(wids []uint32) {
+	for _, wid := range wids {
+		s.b.Publish(KindSettled{Stamp: event.Now(), Window: wid, Standard: s.pic.kinds[wid] == kindStandard})
 	}
 }
 

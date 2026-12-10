@@ -440,6 +440,16 @@ func (s *snapshot) settledTitle(wid uint32) string { return s.settled[wid] }
 // settledKind is the window's settled kind, kindUnknown while none is.
 func (s *snapshot) settledKind(wid uint32) windowKind { return s.kinds[wid] }
 
+// spaceOf is the space a window is on: its user space, or the fullscreen
+// space it lives in; false while it is on neither (in transit).
+func (s *snapshot) spaceOf(wid uint32) (uint64, bool) {
+	if sp, ok := s.winSpace[wid]; ok {
+		return sp, true
+	}
+	sp, ok := s.fsSpaceOf[wid]
+	return sp, ok
+}
+
 // clone is a deep copy: the screen publishes Current by value.
 func (s *snapshot) clone() *snapshot {
 	c := &snapshot{
