@@ -104,9 +104,12 @@ func TestScreenAnAppWhoseListFailsIsAskedAtEveryReadAndLoggedOnce(t *testing.T) 
 	go sc.run(ctx)
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
 	for i := 0; i < 3; i++ {
-		b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
+		b.Publish(Tick{Stamp: event.Now(), N: i + 1})
+		b.Publish(event.SpaceSwitched{Stamp: event.Now()}) // a synchronisation point: the full read is done when Current is published
 		expectEvent(t, out, CurrentChanged{}, time.Second)
 	}
+	b.Publish(event.SpaceSwitched{Stamp: event.Now()}) // the third full read is done when this one's Current is published
+	expectEvent(t, out, CurrentChanged{}, time.Second)
 	if n := r.askedOf(10); n != 3 {
 		t.Fatalf("three reads after a failed list asked the app %d times, want three", n)
 	}
