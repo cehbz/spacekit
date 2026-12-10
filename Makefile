@@ -1,42 +1,46 @@
 # Build, sign, and install the spacekit binaries.
 #
-# Accessibility/Screen Recording grants are bound to a binary's code
-# signature. Ad-hoc signatures change cdhash on every rebuild, which orphans
-# the grant and makes macOS re-prompt. Signing with a stable self-signed
-# identity (pulled from 1Password at build time, see scripts/sign.sh) keys the
-# grant on identifier + certificate instead, so it survives rebuilds.
+# Accessibility and Screen Recording grants are bound to a binary's code
+# signature. An ad-hoc signature changes with every build, which orphans the
+# grant; signing with a stable self-signed identity keys the grant on the
+# identifier and certificate instead, so it survives rebuilds. The identity's
+# key lives in the login keychain and asks for the keychain password at every
+# use (docs/signing.md). CODESIGN_IDENTITY=- signs ad-hoc.
 #
-# One-time setup: scripts/gen-signing-cert.sh, store the .p12 in 1Password
-# (see docs/signing.md).
+# Each binary is rebuilt every time but replaced in build/ only when its bytes
+# change, so an unchanged binary is neither signed nor installed again.
+# -buildvcs=false keeps the commit out of the binary, which would otherwise
+# change it at every commit.
 
 CODESIGN_IDENTITY ?= spacekit
 PREFIX ?= $(HOME)/bin
 BINS := spaceswitch spacekeeper
 AGENT := bz.ceh.spacekeeper
+DAEMON_spaceswitch := bz.ceh.spaceswitch
+DAEMON_spacekeeper := $(AGENT)
 
-# Per-machine signing references (vault/item names) live in a gitignored
-# local file so the public Makefile stays generic. See docs/signing.md.
--include signing.local.mk
-
-export CODESIGN_IDENTITY OP_P12_REF OP_P12PW_REF
-
-.PHONY: all build sign install test clean agent-install agent-uninstall
+.PHONY: all build install test clean agent-install agent-uninstall FORCE
 
 all: install
 
-build:
-	go build -o spaceswitch ./cmd/spaceswitch
-	go build -o spacekeeper ./cmd/spacekeeper
+build: $(addprefix build/,$(BINS))
 
-sign: build
-	./scripts/sign.sh $(BINS)
+build/%: FORCE
+	@mkdir -p build
+	go build -buildvcs=false -o $@.new ./cmd/$*
+	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; echo "$* changed"; fi
 
-install: sign
-	mkdir -p $(PREFIX)
-	for b in $(BINS); do cp $$b $(PREFIX)/$$b; done
-	@# Restart the daemons if loaded, so the running binaries match what was granted.
-	@launchctl kickstart -k gui/$$(id -u)/bz.ceh.spaceswitch 2>/dev/null && echo "restarted spaceswitch daemon" || true
-	@launchctl kickstart -k gui/$$(id -u)/$(AGENT) 2>/dev/null && echo "restarted spacekeeper agent" || true
+# Signed in place under a temporary name, then renamed over the installed
+# binary: overwriting a signed binary in place can leave macOS killing it at
+# launch.
+$(PREFIX)/%: build/%
+	@mkdir -p $(PREFIX)
+	cp $< $@.new
+	codesign --force --identifier bz.ceh.$* --sign "$(CODESIGN_IDENTITY)" $@.new
+	mv $@.new $@
+	@launchctl kickstart -k gui/$$(id -u)/$(DAEMON_$*) 2>/dev/null && echo "restarted $(DAEMON_$*)" || true
+
+install: $(addprefix $(PREFIX)/,$(BINS))
 	@echo "installed to $(PREFIX)"
 
 test:
@@ -61,4 +65,4 @@ agent-uninstall:
 	@echo "spacekeeper agent disabled"
 
 clean:
-	rm -f $(BINS)
+	rm -rf build $(BINS)
