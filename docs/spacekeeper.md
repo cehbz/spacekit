@@ -25,7 +25,7 @@ Flags go before positional arguments.
 
 `make agent-install` runs `spacekeeper watch` as a launchd agent (`bz.ceh.spacekeeper`, KeepAlive, plist in `dist/`); `make agent-uninstall` removes it, and `make install` restarts it when it is loaded.
 
-For each set of displays the agent records where each window of a managed app belongs, its space and frame or fullscreen on a display. It keeps its own picture of the session from the window server's events and validates it against a full read once a minute. When the events about a window settle, it compares the window with its target: a window the system moved, by a display change, a relaunch or a login, is put back, and one you moved takes its target with it. A window that comes back under a new window-server id is bound to its stored record by weighing its evidence, or taken as new. The rules and their timings are the Model in [DESIGN.md](../DESIGN.md#model).
+For each set of displays the agent records where each standard window of a managed app belongs, its space and frame or fullscreen on a display; a standard window is one its app lists through Accessibility with subrole AXStandardWindow. It keeps its own picture of the session from the window server's events and validates it against a full read once a minute. When the events about a window settle, it compares the window with its target: a window the system moved, by a display change, a relaunch or a login, is put back, and one you moved takes its target with it. A window that comes back under a new window-server id is bound to its stored record by weighing its evidence, or taken as new. The rules and their timings are the Model in [DESIGN.md](../DESIGN.md#model).
 
 - A put that does not take is logged as `put failed` and tried again at the next display change.
 - Restoring a window to fullscreen, or taking one out of fullscreen, steps its display with Ctrl+Arrow; each step moves the pointer to that display for about a tenth of a second and back. macOS puts a restored fullscreen space last on its display. A failed return leaves the display on the fullscreen space; switch back by hand.
@@ -38,7 +38,7 @@ The read side is SkyLight introspection (`SLSCopyManagedDisplaySpaces`, `SLSCopy
 
 ## Limits
 
-Windows on all spaces, sheets and other child windows are not placed, and Split View pairs are not restored as pairs. An app is unmanaged, its windows left where it opens them, until it has had windows at two logins, and always when it is on the config file's `unmanaged` list. Missing desktops are not recreated, and a restored fullscreen space is not moved back to its old position among its display's spaces.
+Windows on all spaces, sheets and other child windows are not placed, and Split View pairs are not restored as pairs. Nor are an app's windows that Accessibility does not report as standard, such as a browser's bookmarks-bar strips or a chat window its app does not list: they stay where their app puts them. A new window is recorded once two checks on its shown space agree it is standard. A recorded window that proves not standard has its record marked, shown by `inspect -record`, and is left alone from then on. An app is unmanaged, its windows left where it opens them, until it has had windows at two logins, and always when it is on the config file's `unmanaged` list. Missing desktops are not recreated, and a restored fullscreen space is not moved back to its old position among its display's spaces.
 
 ## Screen Recording
 

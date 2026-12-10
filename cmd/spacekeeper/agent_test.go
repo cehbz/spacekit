@@ -42,7 +42,6 @@ func TestAgentStartsAndStops(t *testing.T) {
 // recorded at startup, and is adopted once the second of two full reads
 // settles it standard.
 func TestAgentAKindSettledByTheFullReadReconcilesThatWindow(t *testing.T) {
-	pending(t)
 	b := bus.New()
 	st := tempStore(t)
 	out := b.Subscribe("t", TargetChanged{})

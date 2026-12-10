@@ -27,6 +27,12 @@ import (
 // settled, when the window reappeared and was bound this reconciliation, or when the
 // window was in a put that ended within putGrace; any other change is the
 // user's.
+//
+// Only standard windows are kept (DESIGN.md, Window): after binding, a
+// window with no record is reconciled only once its settled kind is
+// standard, a window bound to a record marked not standard is left alone,
+// and one bound to an unmarked record whose kind settled not standard has
+// its record marked.
 type model struct {
 	b              *bus.Bus
 	sub            *bus.Subscription
@@ -299,6 +305,7 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 		fail(err)
 		return
 	}
+	seen, marks := m.byKind(seen, recorded)
 	putRecent := time.Since(m.putEnded) < m.putGrace
 	sys := make(map[uint32]bool, len(seen))
 	for _, s := range seen {
@@ -306,7 +313,7 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 			sys[s.Binding] = true
 		}
 	}
-	ds := arrangement.Reconcile(recorded, arrangement.Look{Windows: seen, System: sys, Retry: only == nil && system})
+	ds := append(marks, arrangement.Reconcile(recorded, arrangement.Look{Windows: seen, System: sys, Retry: only == nil && system})...)
 	saved, err := m.st.Spaces(arr)
 	if err != nil {
 		fail(err)
@@ -508,6 +515,34 @@ func (m *model) managedOnly(ws []arrangement.Seen) ([]arrangement.Seen, error) {
 		}
 	}
 	return out, nil
+}
+
+// byKind sorts a reconciliation's windows by kind (DESIGN.md, Window). It
+// returns the windows to reconcile against their targets, and an Unkept
+// decision for each window bound to an unmarked record whose settled kind is
+// not standard, which marks the record. A window bound to a marked record is
+// in neither, whatever its kind; a window with no record is reconciled only
+// once its settled kind is standard; a window of unknown kind bound to an
+// unmarked record is reconciled as before.
+func (m *model) byKind(seen []arrangement.Seen, recorded []arrangement.Recorded) ([]arrangement.Seen, []arrangement.Decision) {
+	byBinding := make(map[uint32]arrangement.Recorded, len(recorded))
+	for _, r := range recorded {
+		byBinding[r.Binding] = r
+	}
+	var keep []arrangement.Seen
+	var marks []arrangement.Decision
+	for _, s := range seen {
+		r, bound := byBinding[s.Binding]
+		k := m.pic.settledKind(s.Binding)
+		switch {
+		case bound && r.Unkept:
+		case bound && k == kindNotStandard:
+			marks = append(marks, arrangement.Decision{Kind: arrangement.Unkept, Window: r.Window, Seen: s})
+		case bound || k == kindStandard:
+			keep = append(keep, s)
+		}
+	}
+	return keep, marks
 }
 
 // settledTitle is s with its settled title in Current, empty while none is:

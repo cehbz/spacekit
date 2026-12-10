@@ -102,9 +102,9 @@ func placementText(p arrangement.Placement) string {
 }
 
 // logDecisions writes one line per reconciliation that did something, and one line
-// per failed put.
+// per failed put. A reconciliation that marked records counts them unkept.
 func logDecisions(cause string, ds []arrangement.Decision) {
-	var adopted, dirty, put, clean, failed int
+	var adopted, dirty, put, clean, failed, unkept int
 	title := func(s arrangement.Seen) string {
 		if len(s.Title) > 24 {
 			return s.Title[:24]
@@ -138,12 +138,18 @@ func logDecisions(cause string, ds []arrangement.Decision) {
 			failed++
 			failures.fail(titledFailure("put failed: "+d.Seen.App+" | ", title(d.Seen),
 				fmt.Sprintf(" at %s; target %s", placementText(d.Seen.Placement), placementText(d.Want))))
+		case arrangement.Unkept:
+			unkept++
+			touch(d.Seen)
 		}
 	}
-	if adopted+dirty+put+clean+failed == 0 {
+	if adopted+dirty+put+clean+failed+unkept == 0 {
 		return
 	}
 	line := fmt.Sprintf("reconcile (%s): adopted %d, dirty %d, put %d, clean %d, failed %d", cause, adopted, dirty, put, clean, failed)
+	if unkept > 0 {
+		line += fmt.Sprintf(", unkept %d", unkept)
+	}
 	if len(touched) > 0 {
 		line += ": " + strings.Join(touched, "; ")
 	}
