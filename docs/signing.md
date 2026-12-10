@@ -2,7 +2,7 @@
 
 ## Permissions
 
-The spaceswitch daemon needs Accessibility (System Settings, Privacy & Security, Accessibility), and so does spacekeeper, which also wants Screen Recording ([spacekeeper.md](spacekeeper.md#screen-recording)). Under launchd a binary is its own TCC subject, so grant it to the binary itself, not your terminal. Run from a terminal, a binary is judged by the terminal's grants instead: `spacekeeper inspect` then shows no Accessibility frames, and `spacekeeper place` and `spaceswitch left|right` cannot act, unless the terminal holds Accessibility; run them as launchd one-shot jobs to use the binary's own grant.
+The spaceswitch daemon needs Accessibility (System Settings, Privacy & Security, Device Control and Data Access on macOS 27; `open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"` opens it), and so does spacekeeper, which also wants Screen Recording ([spacekeeper.md](spacekeeper.md#screen-recording)). Under launchd a binary is its own TCC subject, so grant it to the binary itself, not your terminal. Run from a terminal, a binary is judged by the terminal's grants instead: `spacekeeper inspect` then shows no Accessibility frames, and `spacekeeper place` and `spaceswitch left|right` cannot act, unless the terminal holds Accessibility; run them as launchd one-shot jobs to use the binary's own grant.
 
 ## Stable signing
 

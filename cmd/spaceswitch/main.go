@@ -53,7 +53,7 @@ func main() {
 		axTrusted(true)
 		fmt.Fprintln(os.Stderr, "spaceswitch: daemon starting (tilt -> space switch)")
 		if err := runDaemon(*invert); err != nil {
-			fatal(err.Error() + "; grant Accessibility to this binary in System Settings > Privacy & Security > Accessibility")
+			fatal(err.Error() + "; grant Accessibility to this binary in System Settings > Privacy & Security > Device Control and Data Access")
 		}
 	default:
 		usage()
