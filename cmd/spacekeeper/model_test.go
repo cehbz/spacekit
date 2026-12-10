@@ -1977,7 +1977,6 @@ func markOne(t *testing.T, b *bus.Bus, st *store.Store, win int64) int64 {
 // no record; once Current settles them standard, the reconciliation of each
 // adopts it.
 func TestModelANewWindowIsRecordedOnceItsKindSettlesAsStandard(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(withKind(twoWindows(), kindUnknown, 1, 2)))
@@ -2002,7 +2001,6 @@ func TestModelANewWindowIsRecordedOnceItsKindSettlesAsStandard(t *testing.T) {
 // standard, gets no decision at startup, when its events settle, or when a
 // display change moves it.
 func TestModelANewWindowThatIsNotStandardIsNeverRecordedOrPut(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(withKind(twoWindows(), kindNotStandard, 2)))
@@ -2027,7 +2025,6 @@ func TestModelANewWindowThatIsNotStandardIsNeverRecordedOrPut(t *testing.T) {
 // move its target, and a display change that displaces it does not put it
 // back.
 func TestModelABoundWindowSettledAsNotStandardIsMarkedAndThenNeitherFollowedNorPut(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(twoWindows()))
@@ -2141,7 +2138,6 @@ func TestModelAfterUndoAWindowStillNotStandardIsMarkedAgainAtItsNextReconciliati
 // followed nor put once its kind settles as standard. Window 2's record,
 // unmarked, is bound and put beside it.
 func TestModelAFreshWindowBoundToAMarkedRecordIsNotKeptWhateverItsKind(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
 	b1, out1 := restartModel(t, st, 7)
@@ -2187,7 +2183,6 @@ func TestModelAFreshWindowBoundToAMarkedRecordIsNotKeptWhateverItsKind(t *testin
 // and are put. A new window 13 beside them, also of unknown kind, is not
 // recorded.
 func TestModelAWindowOfUnknownKindBoundToAnUnmarkedRecordIsPut(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
 	b1, out1 := restartModel(t, st, 7)

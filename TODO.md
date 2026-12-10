@@ -4,7 +4,6 @@ Each item carries priority/effort: priority must, nice or wish; effort epic, hig
 
 ## spacekeeper
 
-- [must/med] Exclude Chrome's untitled popup windows (about 814×89 and 1342×89 at y=55) from placement: they refuse every put (297 of the 339 failed puts in the log since Sep 2), are marked dirty again at every wake, and an agent restart adopts whatever size they have.
 - [must/low] A window whose space id is no longer in the space list gets an empty space key, and since `placement.space` now references `space` the whole `Apply` fails instead of recording that one window. Skip windows with no space key in `seenWindows` (watch.go) so the rest of the reconciliation still lands.
 - [nice/med] Detect a window whose drawn rect (`SLSGetScreenRectForWindow`, what the window list reports) has come apart from its frame (`SLSGetWindowBounds`, what the agent now reads): the user sees it in the wrong place while the agent sees it in place. `spacekeeper frames` already prints the pair as `LIST != BOUNDS`; `inspect`'s `cg=` column now shows the frame, so rename the label or print both. A bridged move to another space and back re-syncs the two, where position writes do not.
 - [nice/low] A window destroyed before its per-window notification request takes effect (the transient windows of a fullscreen transition) gets no destroy event and sits in transit until validate's two gone reads.

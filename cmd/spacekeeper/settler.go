@@ -9,8 +9,9 @@ import (
 )
 
 // settler compresses the streams into the events the model reconciles on: one
-// WindowQuiet per window per run of the screen's WindowChanged about it,
-// and DisplayBurstBegan and DisplayQuiet around a run of reconfigurations.
+// WindowQuiet per window per run of the screen's WindowChanged and
+// KindSettled about it, and DisplayBurstBegan and DisplayQuiet around a run
+// of reconfigurations.
 // Window runs are keyed on the screen's output, not the window server's
 // events: delivery is FIFO per subscriber and the screen publishes
 // CurrentChanged before WindowChanged, so every WindowQuiet reaches the model
@@ -27,7 +28,7 @@ var one = struct{}{} // the key of a run that is not per window
 
 func newSettler(b *bus.Bus, windowGap, displayGap time.Duration) *settler {
 	return &settler{b: b,
-		sub:     b.Subscribe("settler", WindowChanged{}, event.DisplayReconfigured{}),
+		sub:     b.Subscribe("settler", WindowChanged{}, KindSettled{}, event.DisplayReconfigured{}),
 		windows: bus.NewDebounce(windowGap), displays: bus.NewDebounce(displayGap)}
 }
 
@@ -65,6 +66,8 @@ func (s *settler) note(e event.Event) {
 	at := e.When()
 	switch e := e.(type) {
 	case WindowChanged: // a Gone change too: reconciling a gone window changes nothing
+		s.window(e.Window, at)
+	case KindSettled: // a change to the window in Current: its reconciliation follows as its events' would
 		s.window(e.Window, at)
 	case event.DisplayReconfigured:
 		s.windows.Clear()

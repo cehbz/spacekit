@@ -44,7 +44,7 @@ func idleModel(st *store.Store, day int, clock *testClock) *model {
 	m := newModel(bus.New(), st, defaultConfig())
 	m.session = func() time.Time { return time.Date(2026, 11, day, 7, 0, 0, 0, time.UTC) }
 	m.now = clock.now
-	m.pic = twoWindows()
+	m.pic = withKind(twoWindows(), kindStandard, 1, 2)
 	return m
 }
 
