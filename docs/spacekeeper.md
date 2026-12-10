@@ -13,7 +13,7 @@ spacekeeper inspect [-record] [-last N] W
 spacekeeper log [-last N] [-v]  recent changes to the arrangement and display changes; -v lists each window
 spacekeeper log -events [-last N] [-since T]  the raw event stream; T in RFC 3339
 spacekeeper undo N              revert change N from the log, the not-standard marks it set included; the agent puts the windows back within a minute
-spacekeeper owe                 mark every window on screen that has a target dirty; the agent puts each back within a minute
+spacekeeper dirty               mark every window on screen that has a target dirty; the agent puts each back within a minute
 spacekeeper apps [-apply]       each app, managed or unmanaged, with its logins and records; -apply deletes the unmanaged apps' records
 spacekeeper frames [-for 20s] [-every 200ms]  sample each window's drawn rect against its frame; run while switching spaces
 spacekeeper place [-space id] W X Y WIDTH HEIGHT  move or resize window W (needs Accessibility; for on-machine tests)
@@ -47,6 +47,6 @@ Cross-space window titles come from `kCGWindowName`, which needs Screen Recordin
 macOS attributes the permission to the **responsible process**, not necessarily to the binary:
 
 - **Under the launchd agent** (`watch`), spacekeeper is its own responsible process and TCC subject, so grant Screen Recording to spacekeeper itself. This is the path that matters for binding.
-- **Run by hand from a terminal** (`inspect`, `owe`), the responsible process is the terminal or shell, not spacekeeper, so titles on other spaces are missing unless the terminal app is granted Screen Recording.
+- **Run by hand from a terminal** (`inspect`, `dirty`), the responsible process is the terminal or shell, not spacekeeper, so titles on other spaces are missing unless the terminal app is granted Screen Recording.
 
 Grant under System Settings, Privacy & Security, Screen & System Audio Recording. As with Accessibility, changing the signing certificate orphans the grant: remove the stale row and re-grant.

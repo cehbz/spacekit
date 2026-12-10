@@ -287,7 +287,7 @@ func TestAdoptOfADirtyWindowCleansIt(t *testing.T) {
 	}
 }
 
-func TestOweAllOwesPlacedWindowsOfThisLoginSessionAndResetsProgress(t *testing.T) {
+func TestMarkAllDirtyMarksPlacedWindowsOfThisLoginSessionAndResetsProgress(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	a := adoptNew(t, s, arr, 1, "S1", full)
@@ -299,9 +299,9 @@ func TestOweAllOwesPlacedWindowsOfThisLoginSessionAndResetsProgress(t *testing.T
 	if err := s.Apply(arr, session, t0, "look", moved); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.OweAll(arr, session, t0, "display change", []uint32{1, 2})
+	n, err := s.MarkAllDirty(arr, session, t0, "display change", []uint32{1, 2})
 	if err != nil || n != 2 {
-		t.Fatalf("OweAll = %d, %v; want 2", n, err)
+		t.Fatalf("MarkAllDirty = %d, %v; want 2", n, err)
 	}
 	rs, _ := s.Recorded(arr, session)
 	for _, r := range rs {
@@ -309,7 +309,7 @@ func TestOweAllOwesPlacedWindowsOfThisLoginSessionAndResetsProgress(t *testing.T
 			t.Fatalf("every placed window dirty afresh: %+v", r)
 		}
 	}
-	if n, _ := s.OweAll(arr, session.Add(time.Hour), t0, "display change", []uint32{1, 2}); n != 0 {
+	if n, _ := s.MarkAllDirty(arr, session.Add(time.Hour), t0, "display change", []uint32{1, 2}); n != 0 {
 		t.Fatalf("another login session has nothing bound: %d", n)
 	}
 }
@@ -320,7 +320,7 @@ func TestDirtyUntriedListsThisLoginSessionsMarkedWindows(t *testing.T) {
 	adoptNew(t, s, arr, 1, "S1", full)
 	b := adoptNew(t, s, arr, 2, "S1", full)
 	adoptNew(t, s, arr, 3, "S1", full)
-	if _, err := s.OweAll(arr, session, t0, "owe", []uint32{1}); err != nil {
+	if _, err := s.MarkAllDirty(arr, session, t0, "dirty", []uint32{1}); err != nil {
 		t.Fatal(err)
 	}
 	tried := []arrangement.Decision{
@@ -387,7 +387,7 @@ func TestOpenDropsTheRunColumnKeepingBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		schema,
+		schemaV0,
 		`ALTER TABLE binding ADD COLUMN run INTEGER NOT NULL DEFAULT 0`,
 		`PRAGMA user_version = 1`,
 		`INSERT INTO window(id, bundle, app, title, first_seen) VALUES (16, 'net.whatsapp.WhatsApp', 'WhatsApp', 'WhatsApp', 0)`,
@@ -422,7 +422,7 @@ func TestOpenRenamesBootToSessionKeepingBindings(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() }) // the setup's Fatalf paths
 	db.SetMaxOpenConns(1)
-	qs := append([]string{schema}, migrations[:6]...)
+	qs := append([]string{schemaV0}, migrations[:6]...)
 	qs = append(qs,
 		`PRAGMA user_version = 6`,
 		`INSERT INTO app(id, bundle, name) VALUES (1, 'net.whatsapp.WhatsApp', 'WhatsApp')`,
@@ -463,7 +463,7 @@ func TestMigrationDropsDisturbance(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		schema,
+		schemaV0,
 		`CREATE TABLE IF NOT EXISTS disturbance (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, began INTEGER NOT NULL, ended INTEGER)`,
 		`CREATE TABLE IF NOT EXISTS stream (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)`,
 		`PRAGMA user_version = 3`,
@@ -682,7 +682,7 @@ func TestPruneDropsOldHistoryAndKeepsWhatIsCurrent(t *testing.T) {
 // A window closed since it was recorded has nothing that could clean it,
 // and a window recreated under a fresh id has two bindings in the login
 // session: only windows on screen are marked dirty, each once.
-func TestOweAllOwesOnlyWindowsOnScreenEachOnce(t *testing.T) {
+func TestMarkAllDirtyMarksOnlyWindowsOnScreenEachOnce(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	a := adoptNew(t, s, arr, 1, "S1", full)
@@ -693,14 +693,14 @@ func TestOweAllOwesOnlyWindowsOnScreenEachOnce(t *testing.T) {
 	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Clean, Window: a.Window, Seen: seen(9, "S1", full)}}); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.OweAll(arr, session, t0, "display change", []uint32{9})
+	n, err := s.MarkAllDirty(arr, session, t0, "display change", []uint32{9})
 	if err != nil || n != 1 {
-		t.Fatalf("OweAll = %d, %v; want 1", n, err)
+		t.Fatalf("MarkAllDirty = %d, %v; want 1", n, err)
 	}
-	if got := count(t, s, `SELECT COUNT(*) FROM owed`); got != 1 {
-		t.Fatalf("owed rows = %d, want 1", got)
+	if got := count(t, s, `SELECT COUNT(*) FROM dirty`); got != 1 {
+		t.Fatalf("dirty rows = %d, want 1", got)
 	}
-	if got := count(t, s, `SELECT window_id FROM owed`); int64(got) != a.Window {
+	if got := count(t, s, `SELECT window_id FROM dirty`); int64(got) != a.Window {
 		t.Fatalf("the window on screen is the one marked dirty: %d", got)
 	}
 }
@@ -790,8 +790,8 @@ func TestBindToAWindowUnplacedHereIsNotDirty(t *testing.T) {
 	if len(rs) != 1 || rs[0].Window != st[0].Window || rs[0].Placed || rs[0].Dirty {
 		t.Fatalf("Recorded(air) = %+v; want the same window, unplaced, not dirty", rs)
 	}
-	if n := count(t, s, `SELECT COUNT(*) FROM owed`); n != 0 {
-		t.Fatalf("owed rows = %d, want 0", n)
+	if n := count(t, s, `SELECT COUNT(*) FROM dirty`); n != 0 {
+		t.Fatalf("dirty rows = %d, want 0", n)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM window`); n != 1 {
 		t.Fatalf("windows = %d, want 1", n)
@@ -832,7 +832,7 @@ func TestMigrationSplitsAppFromWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		schema,
+		schemaV0,
 		`CREATE TABLE IF NOT EXISTS stream (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)`,
 		`PRAGMA user_version = 4`,
 		`INSERT INTO arrangement(id, display_set) VALUES (1, 'D1'), (2, 'D1,D2')`,
@@ -881,7 +881,7 @@ func TestMigrationSplitsAppFromWindow(t *testing.T) {
 		`SELECT COUNT(*) FROM placement`:                                                         4,
 		`SELECT COUNT(*) FROM placement WHERE closed_by IS NULL`:                                 3,
 		`SELECT COUNT(*) FROM binding`:                                                           3,
-		`SELECT COUNT(*) FROM owed WHERE window_id = 16 AND progress = 1`:                        1,
+		`SELECT COUNT(*) FROM dirty WHERE window_id = 16 AND progress = 1`:                       1,
 		`SELECT COUNT(*) FROM event`:                                                             2,
 		`SELECT COUNT(*) FROM pragma_foreign_key_list('placement') WHERE "table" = 'space'`:      2,
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'placement_current'`: 1,
@@ -1346,7 +1346,7 @@ func TestMigrationLeavesExistingRecordsUnmarked(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() }) // the setup's Fatalf paths
 	db.SetMaxOpenConns(1)
-	qs := append([]string{schema}, migrations[:9]...)
+	qs := append([]string{schemaV0}, migrations[:9]...)
 	qs = append(qs,
 		`PRAGMA user_version = 9`,
 		`INSERT INTO app(id, bundle, name) VALUES (1, 'com.google.Chrome', 'Google Chrome')`,

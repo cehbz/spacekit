@@ -29,19 +29,45 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("schema: %w", err)
+		return nil, err
 	}
-	if err := migrate(db); err != nil {
+	if v == 0 {
+		// A fresh store takes the current schema whole.
+		if err := createSchema(db); err != nil {
+			db.Close()
+			return nil, err
+		}
+	} else if err := migrate(db, v); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &Store{db}, nil
 }
 
+// createSchema gives a fresh store the current schema and its version in one
+// transaction, so a crash leaves no store with tables at version 0. A second
+// process creating the same store at once fails on the existing tables, noisily.
+func createSchema(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(schema); err != nil {
+		return fmt.Errorf("schema: %w", err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations))); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // migrations bring a database from PRAGMA user_version n to n+1. schema.sql
-// is version 0.
+// is the schema at version len(migrations), for a fresh store; a store with
+// user_version of 1 or more runs only the migrations it lacks.
 var migrations = []string{
 	`ALTER TABLE binding ADD COLUMN run INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE binding DROP COLUMN run`,
@@ -127,13 +153,14 @@ var migrations = []string{
 	// 10: a window record marked not standard (DESIGN.md, Window) holds the
 	// change that marked it; NULL while unmarked.
 	`ALTER TABLE window ADD COLUMN unkept_by INTEGER REFERENCES change(id)`,
+	// 11: the table of dirty windows takes the domain's name, and its old
+	// event kind and change cause follow.
+	`ALTER TABLE owed RENAME TO dirty;
+	UPDATE event SET kind = 'dirty' WHERE kind = 'owed';
+	UPDATE change SET cause = 'dirty' WHERE cause = 'manual owe'`,
 }
 
-func migrate(db *sql.DB) error {
-	var v int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
-		return err
-	}
+func migrate(db *sql.DB, v int) error {
 	from := v
 	for ; v < len(migrations); v++ {
 		if _, err := db.Exec(migrations[v]); err != nil {
@@ -143,7 +170,7 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
-	if from < 5 && v >= 5 && from > 0 {
+	if from < 5 && v >= 5 {
 		var apps, wins int
 		if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM app), (SELECT COUNT(*) FROM window)`).Scan(&apps, &wins); err != nil {
 			return err
@@ -207,13 +234,13 @@ func (s *Store) Spaces(arr int64) ([]layout.SavedSpace, error) {
 // whether the record is marked not standard.
 func (s *Store) Recorded(arr int64, session time.Time) ([]arrangement.Recorded, error) {
 	rows, err := s.db.Query(`
-		SELECT w.id, b.wid, p.space, COALESCE(sp.fullscreen, 0), COALESCE(sp.display, ''), p.x, p.y, p.w, p.h, o.progress,
+		SELECT w.id, b.wid, p.space, COALESCE(sp.fullscreen, 0), COALESCE(sp.display, ''), p.x, p.y, p.w, p.h, d.progress,
 		       w.unkept_by IS NOT NULL
 		FROM binding b
 		JOIN window w ON w.id = b.window_id
 		LEFT JOIN placement p ON p.window_id = w.id AND p.arrangement_id = ?1 AND p.closed_by IS NULL
 		LEFT JOIN space sp ON sp.arrangement_id = p.arrangement_id AND sp.key = p.space
-		LEFT JOIN owed o ON o.window_id = w.id AND o.arrangement_id = ?1
+		LEFT JOIN dirty d ON d.window_id = w.id AND d.arrangement_id = ?1
 		WHERE b.session = ?2
 		ORDER BY w.id`, arr, session.Unix())
 	if err != nil {
@@ -290,7 +317,7 @@ func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.D
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM owed WHERE window_id = ? AND arrangement_id = ?`, win, arr); err != nil {
+		if _, err := tx.Exec(`DELETE FROM dirty WHERE window_id = ? AND arrangement_id = ?`, win, arr); err != nil {
 			return err
 		}
 		if err := place(tx, change, arr, win, d.Seen.Placement); err != nil {
@@ -298,18 +325,18 @@ func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.D
 		}
 		return event(tx, change, win, "adopted")
 	case arrangement.Dirty:
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO owed(window_id, arrangement_id, progress, since) VALUES (?, ?, 0, ?)`,
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO dirty(window_id, arrangement_id, progress, since) VALUES (?, ?, 0, ?)`,
 			win, arr, change); err != nil {
 			return err
 		}
 		return event(tx, change, win, "dirty")
 	case arrangement.Clean:
-		if _, err := tx.Exec(`DELETE FROM owed WHERE window_id = ? AND arrangement_id = ?`, win, arr); err != nil {
+		if _, err := tx.Exec(`DELETE FROM dirty WHERE window_id = ? AND arrangement_id = ?`, win, arr); err != nil {
 			return err
 		}
 		return event(tx, change, win, "clean")
 	case arrangement.Failed:
-		if _, err := tx.Exec(`UPDATE owed SET progress = ? WHERE window_id = ? AND arrangement_id = ?`, int(arrangement.Attempted), win, arr); err != nil {
+		if _, err := tx.Exec(`UPDATE dirty SET progress = ? WHERE window_id = ? AND arrangement_id = ?`, int(arrangement.Attempted), win, arr); err != nil {
 			return err
 		}
 		return event(tx, change, win, "failed")
@@ -318,16 +345,16 @@ func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.D
 		if !ok {
 			return nil
 		}
-		if _, err := tx.Exec(`UPDATE owed SET progress = ? WHERE window_id = ? AND arrangement_id = ?`, int(p), win, arr); err != nil {
+		if _, err := tx.Exec(`UPDATE dirty SET progress = ? WHERE window_id = ? AND arrangement_id = ?`, int(p), win, arr); err != nil {
 			return err
 		}
 		return event(tx, change, win, "put")
 	case arrangement.Unkept:
-		// A marked window is never put, so it is owed nothing anywhere.
+		// A marked window is never put, so it is dirty in no arrangement.
 		if _, err := tx.Exec(`UPDATE window SET unkept_by = ? WHERE id = ?`, change, win); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM owed WHERE window_id = ?`, win); err != nil {
+		if _, err := tx.Exec(`DELETE FROM dirty WHERE window_id = ?`, win); err != nil {
 			return err
 		}
 		return event(tx, change, win, "unkept")
@@ -411,12 +438,12 @@ func event(tx *sql.Tx, change, win int64, kind string) error {
 	return err
 }
 
-// OweAll marks dirty, with no put progress, every window on screen (its id
+// MarkAllDirty marks dirty, with no put progress, every window on screen (its id
 // in this login session is among live) that has a placement in the
 // arrangement and whose record is not marked not standard. A window that is
 // gone is not marked: nothing could clean it.
 // It returns how many windows are dirty.
-func (s *Store) OweAll(arr int64, session, at time.Time, cause string, live []uint32) (int, error) {
+func (s *Store) MarkAllDirty(arr int64, session, at time.Time, cause string, live []uint32) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -430,7 +457,7 @@ func (s *Store) OweAll(arr int64, session, at time.Time, cause string, live []ui
 	n := 0
 	for _, wid := range live {
 		res, err := tx.Exec(`
-			INSERT INTO owed(window_id, arrangement_id, progress, since)
+			INSERT INTO dirty(window_id, arrangement_id, progress, since)
 			SELECT p.window_id, p.arrangement_id, 0, ?1
 			FROM placement p JOIN binding b ON b.window_id = p.window_id
 			WHERE b.session = ?2 AND b.wid = ?3 AND p.arrangement_id = ?4 AND p.closed_by IS NULL
@@ -453,8 +480,8 @@ func (s *Store) OweAll(arr int64, session, at time.Time, cause string, live []ui
 // windows marked dirty in the arrangement that no put has tried yet.
 func (s *Store) DirtyUntried(arr int64, session time.Time) ([]uint32, error) {
 	rows, err := s.db.Query(`
-		SELECT b.wid FROM owed o JOIN binding b ON b.window_id = o.window_id
-		WHERE o.arrangement_id = ? AND o.progress = 0 AND b.session = ?
+		SELECT b.wid FROM dirty d JOIN binding b ON b.window_id = d.window_id
+		WHERE d.arrangement_id = ? AND d.progress = 0 AND b.session = ?
 		ORDER BY b.wid`, arr, session.Unix())
 	if err != nil {
 		return nil, err
@@ -612,7 +639,7 @@ func (s *Store) DeleteAppRecords(a App) (int, error) {
 	wins := `SELECT w.id FROM window w JOIN app ON app.id = w.app_id
 		WHERE app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`
 	for _, q := range []string{
-		`DELETE FROM owed WHERE window_id IN (` + wins + `)`,
+		`DELETE FROM dirty WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM event WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM placement WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM binding WHERE window_id IN (` + wins + `)`,
@@ -662,7 +689,7 @@ func (s *Store) Bind(arr int64, session, at time.Time, cause string, bound []Bou
 		if _, err := tx.Exec(`UPDATE window SET title = ?1 WHERE id = ?2 AND ?1 <> ''`, b.Seen.Title, b.Window); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO owed(window_id, arrangement_id, progress, since)
+		if _, err := tx.Exec(`INSERT INTO dirty(window_id, arrangement_id, progress, since)
 			SELECT ?1, ?2, 0, ?3 WHERE EXISTS (SELECT 1 FROM placement WHERE window_id = ?1 AND arrangement_id = ?2 AND closed_by IS NULL)
 			  AND NOT EXISTS (SELECT 1 FROM window WHERE id = ?1 AND unkept_by IS NOT NULL)
 			ON CONFLICT(window_id, arrangement_id) DO UPDATE SET progress = 0`, b.Window, arr, change); err != nil {
@@ -860,7 +887,7 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 			WHERE window_id = ? AND arrangement_id = ? AND closed_by = ?`, undo, v.win, v.arr, change); err != nil {
 			return 0, 0, err
 		}
-		if _, err := tx.Exec(`INSERT INTO owed(window_id, arrangement_id, progress, since)
+		if _, err := tx.Exec(`INSERT INTO dirty(window_id, arrangement_id, progress, since)
 			SELECT ?1, ?2, 0, ?3 WHERE NOT EXISTS (SELECT 1 FROM window WHERE id = ?1 AND unkept_by IS NOT NULL)
 			ON CONFLICT(window_id, arrangement_id) DO UPDATE SET progress = 0`, v.win, v.arr, undo); err != nil {
 			return 0, 0, err
@@ -877,7 +904,7 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 		if _, err := tx.Exec(`UPDATE window SET unkept_by = NULL WHERE id = ?`, win); err != nil {
 			return 0, 0, err
 		}
-		if _, err := tx.Exec(`INSERT INTO owed(window_id, arrangement_id, progress, since)
+		if _, err := tx.Exec(`INSERT INTO dirty(window_id, arrangement_id, progress, since)
 			SELECT window_id, arrangement_id, 0, ?1 FROM placement WHERE window_id = ?2 AND closed_by IS NULL
 			ON CONFLICT(window_id, arrangement_id) DO UPDATE SET progress = 0`, undo, win); err != nil {
 			return 0, 0, err
@@ -914,7 +941,7 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 		WHERE r.first_seen < ?1 AND COALESCE(r.last, 0) < ?3 AND r.rank > ?4
 		  AND NOT EXISTS (SELECT 1 FROM binding b WHERE b.window_id = r.id AND b.session = ?2)`
 	for _, q := range []string{
-		`DELETE FROM owed WHERE window_id IN (` + gone + `)`,
+		`DELETE FROM dirty WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM event WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM placement WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM binding WHERE window_id IN (` + gone + `)`,
@@ -937,7 +964,7 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 	if _, err := tx.Exec(`DELETE FROM change WHERE at < ?
 		AND id NOT IN (SELECT opened_by FROM placement)
 		AND id NOT IN (SELECT closed_by FROM placement WHERE closed_by IS NOT NULL)
-		AND id NOT IN (SELECT since FROM owed)
+		AND id NOT IN (SELECT since FROM dirty)
 		AND id NOT IN (SELECT change_id FROM event)
 		AND id NOT IN (SELECT unkept_by FROM window WHERE unkept_by IS NOT NULL)`, ms); err != nil {
 		return 0, err
@@ -1087,10 +1114,10 @@ func (s *Store) Window(win int64) (WindowRecord, error) {
 	}
 	r.FirstSeen = time.UnixMilli(first)
 	rows, err := s.db.Query(`
-		SELECT p.arrangement_id, ar.display_set, p.space, COALESCE(sp.fullscreen, 0), COALESCE(sp.display, ''), p.x, p.y, p.w, p.h, c.at, c.id, o.progress
+		SELECT p.arrangement_id, ar.display_set, p.space, COALESCE(sp.fullscreen, 0), COALESCE(sp.display, ''), p.x, p.y, p.w, p.h, c.at, c.id, d.progress
 		FROM placement p JOIN arrangement ar ON ar.id = p.arrangement_id JOIN change c ON c.id = p.opened_by
 		LEFT JOIN space sp ON sp.arrangement_id = p.arrangement_id AND sp.key = p.space
-		LEFT JOIN owed o ON o.window_id = p.window_id AND o.arrangement_id = p.arrangement_id
+		LEFT JOIN dirty d ON d.window_id = p.window_id AND d.arrangement_id = p.arrangement_id
 		WHERE p.window_id = ? AND p.closed_by IS NULL ORDER BY p.arrangement_id`, win)
 	if err != nil {
 		return r, err

@@ -19,11 +19,11 @@ import (
 // WindowQuiet reconciles that window; a DisplayQuiet reconciles every window
 // against the arrangement the displays now form; the first Current reconciles
 // at startup; a PutEnded reconciles the put's windows; a Tick reconciles the
-// windows marked dirty with no put tried (owe, undo). It reconciles on the
-// event-kept Current, never on a read. It holds while nothing seen is the
-// user's (locked, asleep, power-off announced), through a display run and
-// while a put runs; a reconciliation that falls inside a hold is taken when the hold
-// ends. A change has a system cause within the grace period after displays
+// windows marked dirty with no put tried (the dirty command, undo). It
+// reconciles on the event-kept Current, never on a read. It holds while
+// nothing seen is the user's (locked, asleep, power-off announced), through a
+// display run and while a put runs; a reconciliation that falls inside a hold
+// is taken when the hold ends. A change has a system cause within the grace period after displays
 // settled, when the window reappeared and was bound this reconciliation, or when the
 // window was in a put that ended within putGrace; any other change is the
 // user's.
@@ -166,11 +166,11 @@ func (m *model) handle(e event.Event) {
 }
 
 // reconcileMarked reconciles, as the system's, the windows in Current that are
-// marked dirty with no put tried (owe, undo): the explicit instruction to put
-// them back. Nothing marked, nothing reconciled; an unmanaged app's marked
-// window is left alone, as every reconciliation leaves it. A held model skips the tick:
-// Current may show a display set mid-change, and the reconciliation that ends the
-// hold puts marked windows anyway.
+// marked dirty with no put tried (the dirty command, undo): the explicit
+// instruction to put them back. Nothing marked, nothing reconciled; an
+// unmanaged app's marked window is left alone, as every reconciliation leaves
+// it. A held model skips the tick: Current may show a display set mid-change,
+// and the reconciliation that ends the hold puts marked windows anyway.
 func (m *model) reconcileMarked() {
 	if m.held() {
 		return
