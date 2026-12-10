@@ -1034,7 +1034,6 @@ func TestScreenKindSettlesWhenTwoConsecutiveReadsAgree(t *testing.T) {
 // Only the minute's full read checks a window's kind: reads that follow
 // the window's events check nothing, however many agree.
 func TestScreenAReadFollowingAWindowsEventChecksNoKind(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup

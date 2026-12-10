@@ -121,8 +121,8 @@ func (s *screen) handle(e event.Event) {
 // its listing and takes the read's space and frame; one Current does not hold
 // is not placed and leaves all. A held window read on no known space is in
 // transit. A window that is not placeable is removed. A read the window list
-// answered is a read of the window's title and, when its space is shown, a
-// check of its kind.
+// answered is a read of the window's title; it checks no kind, which only the
+// minute's full read does.
 func (s *screen) readOne(wid uint32) {
 	var w layout.LiveWindow
 	var spaces []uint64
@@ -187,11 +187,7 @@ func (s *screen) readOne(wid uint32) {
 		}
 		s.request()
 	}
-	settled := titleRead && s.checkKind(s.pic, w, map[int]map[uint32]string{})
 	s.publish(WindowChanged{Stamp: event.Now(), Window: wid, Space: s.pic.winSpace[wid], Fullscreen: s.pic.fsWindow[wid], Frame: w.Frame})
-	if settled {
-		s.kindsSettled([]uint32{wid})
-	}
 }
 
 // transit takes a held window off its space between a detach and the attach
