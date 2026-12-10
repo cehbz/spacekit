@@ -2084,7 +2084,6 @@ func movedWhileMarked(t *testing.T, b *bus.Bus, out *bus.Subscription, st *store
 // undone, and marks the window dirty: the next tick puts the window, read
 // as standard again, back to its target with no display change.
 func TestModelUndoOfTheChangeThatMarkedARecordClearsTheMarkAndTheNextTickPutsTheWindow(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(twoWindows()))
@@ -2116,7 +2115,6 @@ func TestModelUndoOfTheChangeThatMarkedARecordClearsTheMarkAndTheNextTickPutsThe
 // standard is marked again at its next reconciliation, the tick the undo's
 // dirty mark brings, by a change of its own, and is not put.
 func TestModelAfterUndoAWindowStillNotStandardIsMarkedAgainAtItsNextReconciliation(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(twoWindows()))

@@ -12,7 +12,7 @@ spacekeeper inspect [-record] [-last N] W
                                 W is a window id or text in an open window's app name or title (-record: a record id)
 spacekeeper log [-last N] [-v]  recent changes to the arrangement and display changes; -v lists each window
 spacekeeper log -events [-last N] [-since T]  the raw event stream; T in RFC 3339
-spacekeeper undo N              revert change N from the log; the agent puts the windows back within a minute
+spacekeeper undo N              revert change N from the log, the not-standard marks it set included; the agent puts the windows back within a minute
 spacekeeper owe                 mark every window on screen that has a target dirty; the agent puts each back within a minute
 spacekeeper apps [-apply]       each app, managed or unmanaged, with its logins and records; -apply deletes the unmanaged apps' records
 spacekeeper frames [-for 20s] [-every 200ms]  sample each window's drawn rect against its frame; run while switching spaces
