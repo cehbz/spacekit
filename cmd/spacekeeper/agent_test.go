@@ -13,8 +13,8 @@ import (
 
 // The wired agent: Current reaches the model and the model reconciles, with
 // every process running and stopping on cancel. Window 1, which its app
-// lists as a standard window, is adopted once two reads have settled its
-// kind.
+// lists as a standard window, is adopted once two full reads have settled
+// its kind.
 func TestAgentStartsAndStops(t *testing.T) {
 	b := bus.New()
 	st := tempStore(t)
@@ -24,8 +24,8 @@ func TestAgentStartsAndStops(t *testing.T) {
 	r := &fakeReader{pic: p, windows: map[uint32]layout.LiveWindow{1: p.windows[0]}, spaces: map[uint32][]uint64{1: {100}}}
 	wait := runAgent(ctx, b, st, watchOptions{interval: time.Hour},
 		agentDeps{reader: r, orders: &fakeOrders{calls: make(chan string, 10)}, onMain: func(fn func()) { fn() }, send: func([]uint32) error { return nil }})
-	b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
-	b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	b.Publish(Tick{Stamp: event.Now(), N: 2})
 	decisionsOf(t, out, 1)
 	cancel()
 	done := make(chan struct{})
