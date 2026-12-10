@@ -69,9 +69,10 @@ type Seen struct {
 	Placement
 }
 
-// Look is one reconciliation's input: the windows in Current to reconcile, and which of
-// them changed for a system cause (a display change, a reappearance after a
-// reboot or relaunch, a put). A window not in System changed for the user.
+// Look is one reconciliation's input: the windows in Current to reconcile, and
+// which of them changed for a system cause (a display change, a reappearance
+// after a reboot or relaunch, a put). A window not in System changed for the
+// user.
 type Look struct {
 	Windows []Seen
 	System  map[uint32]bool
@@ -102,12 +103,12 @@ type Decision struct {
 // or no target is adopted where it is. A window at its target is clean (a
 // decision only when it was dirty). A dirty window off target that no put has
 // tried yet was marked by an explicit instruction (the dirty command, undo, a
-// reappearance) and is put whatever the cause. A window off target changed for a system
-// cause (in look.System) is dirty and put, unless a put was already tried,
-// which is a failed put: the target stays and nothing more is ordered until
-// the next cause; look.Retry is that next cause, and the window is put again.
-// A window off target with no system cause moved for the user: the target
-// follows it. Recorded windows the look did not see are left alone.
+// reappearance) and is put whatever the cause. A window off target changed for
+// a system cause (in look.System) is dirty and put, unless a put was already
+// tried, which is a failed put: the target stays and nothing more is ordered
+// until the next cause; look.Retry is that next cause, and the window is put
+// again. A window off target with no system cause moved for the user: the
+// target follows it. Recorded windows the look did not see are left alone.
 func Reconcile(recorded []Recorded, look Look) []Decision {
 	byBinding := make(map[uint32]Recorded, len(recorded))
 	for _, r := range recorded {

@@ -20,19 +20,18 @@ import (
 // against the arrangement the displays now form; the first Current reconciles
 // at startup; a PutEnded reconciles the put's windows; a Tick reconciles the
 // windows marked dirty with no put tried (the dirty command, undo). It
-// reconciles on the event-kept Current, never on a read. It holds while
-// nothing seen is the user's (locked, asleep, power-off announced), through a
-// display run and while a put runs; a reconciliation that falls inside a hold
-// is taken when the hold ends. A change has a system cause within the grace period after displays
-// settled, when the window reappeared and was bound this reconciliation, or when the
-// window was in a put that ended within putGrace; any other change is the
-// user's.
+// reconciles on the event-kept Current, never on a read. It holds while nothing
+// seen is the user's (locked, asleep, power-off announced), through a display
+// run and while a put runs; a reconciliation that falls inside a hold is taken
+// when the hold ends. A change has a system cause within the grace period after
+// displays settled, when the window reappeared and was bound this
+// reconciliation, or when the window was in a put that ended within putGrace;
+// any other change is the user's.
 //
-// Only standard windows are kept (DESIGN.md, Window): after binding, a
-// window with no record is reconciled only once its settled kind is
-// standard, a window bound to a record marked not standard is left alone,
-// and one bound to an unmarked record whose kind settled not standard has
-// its record marked.
+// Only standard windows are kept (DESIGN.md, Window): after binding, a window
+// with no record is reconciled only once its settled kind is standard, a window
+// bound to a record marked not standard is left alone, and one bound to an
+// unmarked record whose kind settled not standard has its record marked.
 type model struct {
 	b              *bus.Bus
 	sub            *bus.Subscription
@@ -55,9 +54,9 @@ type model struct {
 
 // loginState is what the model knows of a login session: when its first
 // reconciliation ran, zero when another run of the agent took it, whether that
-// reconciliation has yet to complete, so that a retry after a failure is still the
-// login's first, and the apps with a window at it, which a restarted agent does
-// not know.
+// reconciliation has yet to complete, so that a retry after a failure is still
+// the login's first, and the apps with a window at it, which a restarted agent
+// does not know.
 type loginState struct {
 	first   time.Time
 	pending bool
@@ -73,8 +72,8 @@ func (l *loginState) atLogin(a store.App, now time.Time) bool {
 	return l.pending || (!l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin && !l.present[a])
 }
 
-// pendingReconcile is the reconciliations a hold deferred, per window so that each keeps its own
-// cause.
+// pendingReconcile is the reconciliations a hold deferred, per window so that
+// each keeps its own cause.
 type pendingReconcile struct {
 	cause   string          // the last held cause; "" when nothing is pending
 	all     bool            // a full reconciliation is pending
@@ -126,8 +125,9 @@ func (m *model) handle(e event.Event) {
 		m.hold.display = true
 		log.Printf("display change began; reconciliations held")
 	case PutEnded:
-		// Current already carries the put's results: the screen published
-		// each before the WindowChanged the putter read it from.
+		// Current already carries the put's results: the screen
+		// published each before the WindowChanged the putter read it
+		// from.
 		m.hold.putting = false
 		ids := m.putting
 		m.putting = nil
@@ -214,7 +214,8 @@ func (m *model) held() bool {
 	return m.pic == nil || h.locked || h.asleep || h.poweringOff || h.display || h.putting
 }
 
-// release takes the reconciliations a hold deferred, each window with its own cause.
+// release takes the reconciliations a hold deferred, each window with its own
+// cause.
 func (m *model) release() {
 	if m.pending.cause == "" || m.held() {
 		return
@@ -233,13 +234,13 @@ func (m *model) release() {
 }
 
 // reconcile compares Current's windows (only these ids when given) with Target
-// and applies the outcome. system says the change behind this reconciliation is the
-// system's (display change, put); also names windows whose change is the
-// system's; a window bound during it, or in a put that ended within
-// putGrace, is the system's in any case. A full reconciliation with a system cause is
-// a display settle, live or released from a hold: a fresh cause, so a window
-// whose put failed is put again. A held reconciliation is recorded per window, and a
-// system cause is not made the user's by a later held one.
+// and applies the outcome. system says the change behind this reconciliation is
+// the system's (display change, put); also names windows whose change is the
+// system's; a window bound during it, or in a put that ended within putGrace,
+// is the system's in any case. A full reconciliation with a system cause is a
+// display settle, live or released from a hold: a fresh cause, so a window
+// whose put failed is put again. A held reconciliation is recorded per window,
+// and a system cause is not made the user's by a later held one.
 func (m *model) reconcile(cause string, only []uint32, system bool, also map[uint32]bool) {
 	if m.held() {
 		m.pending.cause = cause
@@ -327,8 +328,8 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 			continue
 		}
 		if !m.orderable(*d, resolved) {
-			// nothing to order: a failed put, so the mark records an attempt
-			// and a user move adopts it
+			// nothing to order: a failed put, so the mark records
+			// an attempt and a user move adopts it
 			d.Kind, d.Move, d.Resize = arrangement.Failed, false, false
 			continue
 		}
