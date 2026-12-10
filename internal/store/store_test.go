@@ -1305,7 +1305,6 @@ func TestPruneKeepsAnUnboundWindowWithinKeepAndPrunesTheRest(t *testing.T) {
 // A record marked not standard by a change keeps the mark across a reopen,
 // and the change's journal entry shows the window unkept.
 func TestAMarkNotStandardSurvivesAReopen(t *testing.T) {
-	pending(t)
 	path := filepath.Join(t.TempDir(), "m.db")
 	s, err := Open(path)
 	if err != nil {
@@ -1340,7 +1339,6 @@ func TestAMarkNotStandardSurvivesAReopen(t *testing.T) {
 // Open brings a version-9 database's records over unmarked, and a record
 // carried over can then be marked.
 func TestMigrationLeavesExistingRecordsUnmarked(t *testing.T) {
-	pending(t)
 	path := filepath.Join(t.TempDir(), "v9.db")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {

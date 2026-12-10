@@ -72,6 +72,9 @@ func inspectWindow(arg string, record bool, last int) error {
 		return err
 	}
 	fmt.Printf("record #%d  %s | %s  (%s)  first seen %s\n", rec.Window, rec.App, rec.Title, rec.Bundle, rec.FirstSeen.Format("2006-01-02 15:04"))
+	if rec.UnkeptBy != 0 {
+		fmt.Printf("  marked not standard by #%d: neither put nor followed\n", rec.UnkeptBy)
+	}
 	for _, t := range rec.Targets {
 		fmt.Println(targetLine(t))
 	}

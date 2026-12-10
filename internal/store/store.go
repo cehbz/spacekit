@@ -124,6 +124,9 @@ var migrations = []string{
 	first AS (SELECT session, MIN(at) AS at FROM ev WHERE session IS NOT NULL GROUP BY session)
 	SELECT DISTINCT ev.app_id, ev.session FROM ev JOIN first f ON f.session = ev.session
 	WHERE ev.at - f.at <= 300000`,
+	// 10: a window record marked not standard (DESIGN.md, Window) holds the
+	// change that marked it; NULL while unmarked.
+	`ALTER TABLE window ADD COLUMN unkept_by INTEGER REFERENCES change(id)`,
 }
 
 func migrate(db *sql.DB) error {
@@ -200,10 +203,12 @@ func (s *Store) Spaces(arr int64) ([]layout.SavedSpace, error) {
 }
 
 // Recorded returns the windows bound in this login session with their
-// current placement in the arrangement, if any, and whether they are dirty.
+// current placement in the arrangement, if any, whether they are dirty, and
+// whether the record is marked not standard.
 func (s *Store) Recorded(arr int64, session time.Time) ([]arrangement.Recorded, error) {
 	rows, err := s.db.Query(`
-		SELECT w.id, b.wid, p.space, COALESCE(sp.fullscreen, 0), COALESCE(sp.display, ''), p.x, p.y, p.w, p.h, o.progress
+		SELECT w.id, b.wid, p.space, COALESCE(sp.fullscreen, 0), COALESCE(sp.display, ''), p.x, p.y, p.w, p.h, o.progress,
+		       w.unkept_by IS NOT NULL
 		FROM binding b
 		JOIN window w ON w.id = b.window_id
 		LEFT JOIN placement p ON p.window_id = w.id AND p.arrangement_id = ?1 AND p.closed_by IS NULL
@@ -223,7 +228,7 @@ func (s *Store) Recorded(arr int64, session time.Time) ([]arrangement.Recorded, 
 		var display string
 		var x, y, w, h sql.NullFloat64
 		var progress sql.NullInt64
-		if err := rows.Scan(&r.Window, &r.Binding, &space, &fullscreen, &display, &x, &y, &w, &h, &progress); err != nil {
+		if err := rows.Scan(&r.Window, &r.Binding, &space, &fullscreen, &display, &x, &y, &w, &h, &progress, &r.Unkept); err != nil {
 			return nil, err
 		}
 		if space.Valid {
@@ -317,6 +322,15 @@ func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.D
 			return err
 		}
 		return event(tx, change, win, "put")
+	case arrangement.Unkept:
+		// A marked window is never put, so it is owed nothing anywhere.
+		if _, err := tx.Exec(`UPDATE window SET unkept_by = ? WHERE id = ?`, change, win); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM owed WHERE window_id = ?`, win); err != nil {
+			return err
+		}
+		return event(tx, change, win, "unkept")
 	}
 	return nil
 }
@@ -623,7 +637,7 @@ type Bound struct {
 }
 
 // Bind gives stored windows their fresh ids and marks dirty each with a
-// placement in the arrangement.
+// placement in the arrangement, unless its record is marked not standard.
 func (s *Store) Bind(arr int64, session, at time.Time, cause string, bound []Bound) error {
 	if len(bound) == 0 {
 		return nil
@@ -648,6 +662,7 @@ func (s *Store) Bind(arr int64, session, at time.Time, cause string, bound []Bou
 		}
 		if _, err := tx.Exec(`INSERT INTO owed(window_id, arrangement_id, progress, since)
 			SELECT ?1, ?2, 0, ?3 WHERE EXISTS (SELECT 1 FROM placement WHERE window_id = ?1 AND arrangement_id = ?2 AND closed_by IS NULL)
+			  AND NOT EXISTS (SELECT 1 FROM window WHERE id = ?1 AND unkept_by IS NOT NULL)
 			ON CONFLICT(window_id, arrangement_id) DO UPDATE SET progress = 0`, b.Window, arr, change); err != nil {
 			return err
 		}
@@ -877,7 +892,8 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 		AND id NOT IN (SELECT opened_by FROM placement)
 		AND id NOT IN (SELECT closed_by FROM placement WHERE closed_by IS NOT NULL)
 		AND id NOT IN (SELECT since FROM owed)
-		AND id NOT IN (SELECT change_id FROM event)`, ms); err != nil {
+		AND id NOT IN (SELECT change_id FROM event)
+		AND id NOT IN (SELECT unkept_by FROM window WHERE unkept_by IS NOT NULL)`, ms); err != nil {
 		return 0, err
 	}
 	return int(n), tx.Commit()
@@ -1015,8 +1031,8 @@ func (s *Store) WindowByBinding(session time.Time, wid uint32) (int64, error) {
 func (s *Store) Window(win int64) (WindowRecord, error) {
 	var r WindowRecord
 	var first int64
-	err := s.db.QueryRow(`SELECT w.id, a.name, a.bundle, w.title, w.first_seen FROM window w JOIN app a ON a.id = w.app_id WHERE w.id = ?`, win).
-		Scan(&r.Window, &r.App, &r.Bundle, &r.Title, &first)
+	err := s.db.QueryRow(`SELECT w.id, a.name, a.bundle, w.title, w.first_seen, COALESCE(w.unkept_by, 0) FROM window w JOIN app a ON a.id = w.app_id WHERE w.id = ?`, win).
+		Scan(&r.Window, &r.App, &r.Bundle, &r.Title, &first, &r.UnkeptBy)
 	if err == sql.ErrNoRows {
 		return r, fmt.Errorf("no window %d", win)
 	}

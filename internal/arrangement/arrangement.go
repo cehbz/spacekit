@@ -58,6 +58,7 @@ type Recorded struct {
 	Placement
 	Dirty    bool
 	Progress Progress
+	Unkept   bool // the record is marked not standard: the window is neither put nor followed
 }
 
 // Seen is a window as a look found it.
