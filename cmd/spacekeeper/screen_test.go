@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +34,11 @@ type fakeReader struct {
 	// and spaces still read, as around an attach.
 	unlisted map[uint32]bool
 	visible  map[string]layout.Rect // each display's visible frame
+	// ax scripts each app's Accessibility list, by pid: the windows it lists
+	// with their subroles. An app with no entry lists every window of it the
+	// session holds as AXStandardWindow; axErr fails an app's list.
+	ax    map[int]map[uint32]string
+	axErr map[int]error
 }
 
 func (f *fakeReader) setPic(p *snapshot) {
@@ -70,6 +76,32 @@ func (f *fakeReader) visibleFrame(uuid string) (layout.Rect, error) {
 	}
 	return layout.Rect{}, errors.New("no screen")
 }
+func (f *fakeReader) axList(pid int) (map[uint32]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.axErr[pid]; err != nil {
+		return nil, err
+	}
+	if l, ok := f.ax[pid]; ok {
+		return maps.Clone(l), nil
+	}
+	out := map[uint32]string{}
+	for _, w := range f.pic.windows {
+		if w.OwnerPID == pid {
+			out[w.ID] = standardSubrole
+		}
+	}
+	for _, w := range f.windows {
+		if w.OwnerPID == pid {
+			out[w.ID] = standardSubrole
+		}
+	}
+	return out, nil
+}
+
+// standardSubrole is the subrole of a standard window.
+const standardSubrole = "AXStandardWindow"
+
 func (f *fakeReader) window(wid uint32) (layout.LiveWindow, []uint64, error) {
 	f.reads = append(f.reads, wid)
 	if f.windowErr != nil {
@@ -807,5 +839,218 @@ func TestScreenValidationReadDuringTheOverviewChangesNoTitle(t *testing.T) {
 	p := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
 	if w, _ := p.window(1); w.Title != "Inbox" || p.settledTitle(1) != "one" {
 		t.Fatalf("after an overview read and one full read of Inbox: title %q, settled %q; want Inbox as read, one settled", w.Title, p.settledTitle(1))
+	}
+}
+
+// kindNames names a kind in a failure line.
+var kindNames = map[windowKind]string{kindUnknown: "unknown", kindStandard: "standard", kindNotStandard: "not standard"}
+
+// What A's Accessibility list can answer in the kind tests: window 1 listed
+// as a standard window, window 1 listed with another subrole, only window 1's
+// sibling 3 listed, and none of A's windows.
+var (
+	listsOneStandard = map[uint32]string{1: standardSubrole}
+	listsOneFloating = map[uint32]string{1: "AXFloatingWindow"}
+	listsSiblingOnly = map[uint32]string{3: standardSubrole}
+	listsNone        = map[uint32]string{}
+)
+
+// kindPicture is testPicture with A's window 3, window 1's sibling, beside
+// it on the shown space s1.
+func kindPicture() *snapshot {
+	p := testPicture()
+	p.windows = append(p.windows, layout.LiveWindow{ID: 3, OwnerPID: 10, OwnerName: "A", Title: "three", Frame: layout.Rect{X: 200, Y: 0, W: 100, H: 100}})
+	p.winSpace[3] = 100
+	p.all = append(p.all, layout.ListedWindow{ID: 3, OwnerName: "A", Title: "three"})
+	return p
+}
+
+// kindReader is a session of kindPicture whose app A lists none of its
+// windows until readKind scripts its list.
+func kindReader() *fakeReader {
+	p := kindPicture()
+	return &fakeReader{pic: p, windows: map[uint32]layout.LiveWindow{1: p.windows[0], 3: p.windows[1]},
+		spaces: map[uint32][]uint64{1: {100}, 3: {100}}, ax: map[int]map[uint32]string{10: listsNone}}
+}
+
+// readKind reads window 1 with A's Accessibility list answering lists, or
+// failing with err when err is set: the read that follows one of the
+// window's events. It returns the Current the read publishes.
+func readKind(t *testing.T, b *bus.Bus, r *fakeReader, out *bus.Subscription, lists map[uint32]string, err error) *snapshot {
+	t.Helper()
+	r.ax[10] = lists
+	r.axErr = nil
+	if err != nil {
+		r.axErr = map[int]error{10: err}
+	}
+	b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
+	return expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+}
+
+// wantKind fails unless window 1's settled kind in p is want.
+func wantKind(t *testing.T, p *snapshot, want windowKind, after string) {
+	t.Helper()
+	if got := p.settledKind(1); got != want {
+		t.Fatalf("after %s window 1's settled kind is %s, want %s", after, kindNames[got], kindNames[want])
+	}
+}
+
+func TestScreenAWindowItsAppListsAsAStandardWindowReadsAsStandard(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsOneStandard, nil)
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "two reads listing it as AXStandardWindow")
+}
+
+func TestScreenAWindowItsAppListsWithAnotherSubroleReadsAsNotStandard(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsOneFloating, nil)
+	wantKind(t, readKind(t, b, r, out, listsOneFloating, nil), kindNotStandard, "two reads listing it as AXFloatingWindow")
+}
+
+// Chrome's bookmarks-bar strips: the app lists its window on the space and
+// omits the strip.
+func TestScreenAWindowOmittedWhileASiblingOnItsSpaceIsListedReadsAsNotStandard(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsSiblingOnly, nil)
+	wantKind(t, readKind(t, b, r, out, listsSiblingOnly, nil), kindNotStandard, "two reads listing only its sibling on its space")
+}
+
+// An app that lists none of its windows on the space says nothing of the
+// window: two such reads settle no kind, and one between two reads listing
+// it as standard breaks their run.
+func TestScreenAnAppListingNoneOfItsWindowsOnTheSpaceLeavesTheKindUnknown(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsNone, nil)
+	wantKind(t, readKind(t, b, r, out, listsNone, nil), kindUnknown, "two reads listing none of A's windows")
+	readKind(t, b, r, out, listsOneStandard, nil)
+	readKind(t, b, r, out, listsNone, nil)
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindUnknown, "reads standard, none, standard")
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "a second consecutive read listing it as standard")
+}
+
+// errCannotComplete is the Accessibility error of a hung app
+// (kAXErrorCannotComplete).
+var errCannotComplete = errors.New("AXError -25204")
+
+// An Accessibility error says nothing of the window, as an app listing none
+// of its windows says nothing.
+func TestScreenAnAccessibilityErrorLeavesTheKindUnknown(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, nil, errCannotComplete)
+	wantKind(t, readKind(t, b, r, out, nil, errCannotComplete), kindUnknown, "two reads failing")
+	readKind(t, b, r, out, listsOneStandard, nil)
+	readKind(t, b, r, out, nil, errCannotComplete)
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindUnknown, "reads standard, failed, standard")
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "a second consecutive read listing it as standard")
+}
+
+// The sibling that makes an omitted window not standard is one on its own
+// space: an app listing only a window of it on the other display's shown
+// space says nothing of the window.
+func TestScreenASiblingListedOnAnotherSpaceSaysNothingOfAnOmittedWindow(t *testing.T) {
+	pending(t)
+	p := testPicture() // window 1 on s1, which D1 shows; D2 shows s9 with A's window 4
+	p.spaces = append(p.spaces, layout.SavedSpace{UUID: "s9", DisplayUUID: "D2"})
+	p.displays = append(p.displays, layout.CurrentDisplay{UUID: "D2", Spaces: []layout.CurrentSpace{{ID: 900, UUID: "s9"}}})
+	p.idToKey[900] = "s9"
+	p.current[900] = true
+	p.currentOf["D2"] = 900
+	four := layout.LiveWindow{ID: 4, OwnerPID: 10, OwnerName: "A", Title: "four", Frame: layout.Rect{X: 1600, Y: 0, W: 300, H: 300}}
+	p.windows = append(p.windows, four)
+	p.winSpace[4] = 900
+	p.all = append(p.all, layout.ListedWindow{ID: 4, OwnerName: "A", Title: "four"})
+	r := &fakeReader{pic: p, windows: map[uint32]layout.LiveWindow{1: p.windows[0], 4: four},
+		spaces: map[uint32][]uint64{1: {100}, 4: {900}}, ax: map[int]map[uint32]string{10: listsNone}}
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	listsFour := map[uint32]string{4: standardSubrole}
+	readKind(t, b, r, out, listsFour, nil)
+	wantKind(t, readKind(t, b, r, out, listsFour, nil), kindUnknown, "two reads listing only A's window on the other display")
+	listsBoth := map[uint32]string{1: standardSubrole, 4: standardSubrole}
+	readKind(t, b, r, out, listsBoth, nil)
+	wantKind(t, readKind(t, b, r, out, listsBoth, nil), kindStandard, "two reads listing it as standard")
+}
+
+// A kind settles once two consecutive reads agree on it; a read that
+// disagrees leaves the earlier settled kind.
+func TestScreenKindSettlesWhenTwoConsecutiveReadsAgree(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindUnknown, "one read listing it as standard")
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "reads standard, standard")
+	wantKind(t, readKind(t, b, r, out, listsSiblingOnly, nil), kindStandard, "a read omitting it")
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "reads not standard, standard")
+	readKind(t, b, r, out, listsSiblingOnly, nil)
+	wantKind(t, readKind(t, b, r, out, listsSiblingOnly, nil), kindNotStandard, "reads not standard, not standard")
+}
+
+// The minute's full read checks the kind of every window on a shown space:
+// one that agrees with the read that followed the window's last event
+// settles its kind, and Current is published with it.
+func TestScreenValidationReadAgreeingWithTheLastReadSettlesTheKind(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsNone, nil)
+	readKind(t, b, r, out, listsNone, nil) // window 1's title settles: the full read below settles nothing but the kind
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindUnknown, "one read listing it as standard")
+	b.Publish(Tick{Stamp: event.Now(), N: 1}) // the full read: same spaces and frames, A still listing window 1 as standard
+	wantKind(t, expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current, kindStandard, "the full read agreed")
+}
+
+// A full read taken while Mission Control is up checks no kind: it is no
+// check, so it neither settles the kind nor breaks a run.
+func TestScreenValidationReadDuringTheOverviewChecksNoKind(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsOneStandard, nil)
+	thumbs := kindPicture()
+	thumbs.windows[0].Frame = layout.Rect{X: 40, Y: 40, W: 25, H: 25}
+	thumbs.windows[1].Frame = layout.Rect{X: 70, Y: 40, W: 25, H: 25}
+	thumbs.all = append(thumbs.all, layout.ListedWindow{ID: 9, OwnerName: "WindowManager", Title: "ExposeShieldWindow"})
+	r.setPic(thumbs)
+	b.Publish(Tick{Stamp: event.Now(), N: 1}) // A still lists window 1 as standard
+	expectNone(t, out, 200*time.Millisecond)
+	b.Publish(event.SpaceSwitched{Stamp: event.Now()}) // a synchronisation point: Current is published
+	wantKind(t, expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current, kindUnknown, "a read listing it as standard and a full read during the overview")
+	r.setPic(kindPicture())
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "a second read listing it as standard")
+}
+
+// Without the Accessibility grant every check is unknown: settled kinds stay
+// as they were, and the agent reports the lost grant once, as a failure.
+func TestScreenALostAccessibilityGrantIsOneFailureAndChangesNoKind(t *testing.T) {
+	pending(t)
+	_, u := captureFailures(t)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsOneStandard, nil)
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "two reads listing it as standard")
+	for i := 0; i < 3; i++ {
+		wantKind(t, readKind(t, b, r, out, nil, errAXUntrusted), kindStandard, "reads without the Accessibility grant")
+	}
+	if got := u.failures(); len(got) != 1 {
+		t.Fatalf("three reads without the Accessibility grant reported %d failures %v, want one", len(got), got)
 	}
 }

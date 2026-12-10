@@ -21,7 +21,14 @@ type reader interface {
 	window(wid uint32) (layout.LiveWindow, []uint64, error)
 	spaceList() ([]skylight.Display, error)
 	visibleFrame(uuid string) (layout.Rect, error)
+	// axList is an app's Accessibility list: each window it lists, with its
+	// subrole. errAXUntrusted: the agent has no Accessibility grant.
+	axList(pid int) (map[uint32]string, error)
 }
+
+// errAXUntrusted is an Accessibility list read without the Accessibility
+// grant (AXIsProcessTrusted false).
+var errAXUntrusted = errors.New("not trusted for Accessibility")
 
 type liveReader struct{}
 
@@ -29,6 +36,7 @@ func (liveReader) readAll() (*snapshot, error)                            { retu
 func (liveReader) window(wid uint32) (layout.LiveWindow, []uint64, error) { return readWindow(wid) }
 func (liveReader) spaceList() ([]skylight.Display, error)                 { return skylight.ManagedDisplaySpaces() }
 func (liveReader) visibleFrame(uuid string) (layout.Rect, error)          { return liveVisibleFrame(uuid) }
+func (liveReader) axList(pid int) (map[uint32]string, error)              { return nil, nil }
 
 // screen keeps Current from the window server's events and publishes it by
 // value after every change. It owns the per-window request set, kept at

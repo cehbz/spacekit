@@ -1301,3 +1301,83 @@ func TestPruneKeepsAnUnboundWindowWithinKeepAndPrunesTheRest(t *testing.T) {
 		t.Fatalf("the unbound window has %d current placements, want its one", n)
 	}
 }
+
+// A record marked not standard by a change keeps the mark across a reopen,
+// and the change's journal entry shows the window unkept.
+func TestAMarkNotStandardSurvivesAReopen(t *testing.T) {
+	pending(t)
+	path := filepath.Join(t.TempDir(), "m.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arr := arrangementWith(t, s, "D1", "S1")
+	r := adoptNew(t, s, arr, 42, "S1", full)
+	if err := s.Apply(arr, session, t0.Add(time.Minute), "window settled",
+		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+		t.Fatal(err)
+	}
+	marked := int64(count(t, s, `SELECT MAX(id) FROM change`))
+	s.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+	w, err := s2.Window(r.Window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.UnkeptBy != marked {
+		t.Fatalf("after a reopen the record is marked by change %d, want %d", w.UnkeptBy, marked)
+	}
+	j, err := s2.Journal(1)
+	if err != nil || len(j) != 1 || j[0].ID != marked || len(j[0].Events) != 1 || j[0].Events[0].Kind != "unkept" {
+		t.Fatalf("journal %+v (%v), want change %d with the window unkept", j, err, marked)
+	}
+}
+
+// Open brings a version-9 database's records over unmarked, and a record
+// carried over can then be marked.
+func TestMigrationLeavesExistingRecordsUnmarked(t *testing.T) {
+	pending(t)
+	path := filepath.Join(t.TempDir(), "v9.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() }) // the setup's Fatalf paths
+	db.SetMaxOpenConns(1)
+	qs := append([]string{schema}, migrations[:9]...)
+	qs = append(qs,
+		`PRAGMA user_version = 9`,
+		`INSERT INTO app(id, bundle, name) VALUES (1, 'com.google.Chrome', 'Google Chrome')`,
+		`INSERT INTO window(id, app_id, title, first_seen) VALUES (16, 1, '', 0)`,
+		`INSERT INTO binding(window_id, session, wid) VALUES (16, 1790000000, 149)`)
+	for _, q := range qs {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w, err := s.Window(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.UnkeptBy != 0 {
+		t.Fatalf("record 16 carried over marked by change %d, want unmarked", w.UnkeptBy)
+	}
+	arr := arrangementWith(t, s, "D1", "S1")
+	if err := s.Apply(arr, session, t0, "one-off: not standard",
+		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: 16, Seen: seen(149, "S1", full)}}); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := s.Window(16); err != nil || w.UnkeptBy == 0 {
+		t.Fatalf("record 16 after a change marked it: marked by %d (%v), want the change", w.UnkeptBy, err)
+	}
+}
