@@ -77,7 +77,30 @@ func startModel(t *testing.T) (*bus.Bus, *bus.Subscription) {
 	return startModelWith(t, tempStore(t), displayGrace)
 }
 
-func current(p *snapshot) CurrentChanged { return CurrentChanged{Stamp: event.Now(), Current: p} }
+// current is p as the screen publishes it, a copy in which every window
+// whose settled kind p does not give is settled standard: the fixtures'
+// windows are standard windows. withKind gives a window another kind.
+func current(p *snapshot) CurrentChanged {
+	c := p.clone()
+	for _, w := range c.windows {
+		if _, given := c.kinds[w.ID]; !given {
+			c.kinds[w.ID] = kindStandard
+		}
+	}
+	return CurrentChanged{Stamp: event.Now(), Current: c}
+}
+
+// withKind gives windows wids the settled kind k in p, which current
+// otherwise settles as standard.
+func withKind(p *snapshot, k windowKind, wids ...uint32) *snapshot {
+	if p.kinds == nil {
+		p.kinds = map[uint32]windowKind{}
+	}
+	for _, wid := range wids {
+		p.kinds[wid] = k
+	}
+	return p
+}
 
 // decisionsOf collects decisions from TargetChanged events until n are seen.
 func decisionsOf(t *testing.T, out *bus.Subscription, n int) []arrangement.Decision {
@@ -1888,5 +1911,311 @@ func TestModelAfterAnAgentRestartSoonAfterLoginAWindowOfAnAppAbsentAtTheLoginIsN
 	}
 	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
 		t.Fatalf("window 12: %v, want adopted where it is", ks)
+	}
+}
+
+// awaitMark waits until the record win is marked not standard and returns
+// the change that marked it.
+func awaitMark(t *testing.T, st *store.Store, win int64) int64 {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		r, err := st.Window(win)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.UnkeptBy != 0 {
+			return r.UnkeptBy
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("record %d never marked not standard", win)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// notKept collects what the model publishes within d and fails on any
+// decision about window wid but unkept, or a put of it.
+func notKept(t *testing.T, out *bus.Subscription, wid uint32, d time.Duration, after string) {
+	t.Helper()
+	deadline := time.After(d)
+	for {
+		select {
+		case e := <-out.C():
+			switch e := e.(type) {
+			case TargetChanged:
+				for _, dc := range e.Decisions {
+					if dc.Seen.Binding == wid && dc.Kind != arrangement.Unkept {
+						t.Fatalf("after %s: decision %v for window %d, want it neither followed nor put", after, dc.Kind, wid)
+					}
+				}
+			case PutWanted:
+				for _, dc := range e.Decisions {
+					if dc.Seen.Binding == wid {
+						t.Fatalf("after %s: window %d put", after, wid)
+					}
+				}
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// markOne settles window 1 of twoWindows, bound to its record win, as not
+// standard and waits for the change that marks the record. It returns that
+// change.
+func markOne(t *testing.T, b *bus.Bus, st *store.Store, win int64) int64 {
+	t.Helper()
+	b.Publish(current(withKind(twoWindows(), kindNotStandard, 1)))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1})
+	return awaitMark(t, st, win)
+}
+
+// A new window is recorded once its kind settles as standard, and not
+// before: at startup windows 1 and 2, of unknown kind, get no decision and
+// no record; once Current settles them standard, the reconciliation of each
+// adopts it.
+func TestModelANewWindowIsRecordedOnceItsKindSettlesAsStandard(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(withKind(twoWindows(), kindUnknown, 1, 2)))
+	expectNone(t, out, 300*time.Millisecond)
+	if n := recordedWindows(t, st); n != 0 {
+		t.Fatalf("%d windows recorded before their kinds settled, want none", n)
+	}
+	b.Publish(current(twoWindows()))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1})
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 2})
+	for _, d := range decisionsOf(t, out, 2) {
+		if d.Kind != arrangement.Adopt {
+			t.Fatalf("window %d settled standard: %v, want adopt", d.Seen.Binding, d.Kind)
+		}
+	}
+	if n := recordedWindows(t, st); n != 2 {
+		t.Fatalf("%d windows recorded once their kinds settled standard, want 2", n)
+	}
+}
+
+// A new window that isn't standard is never recorded or put: window 2, not
+// standard, gets no decision at startup, when its events settle, or when a
+// display change moves it.
+func TestModelANewWindowThatIsNotStandardIsNeverRecordedOrPut(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(withKind(twoWindows(), kindNotStandard, 2)))
+	if ds := decisionsOf(t, out, 1); len(ds) != 1 || ds[0].Kind != arrangement.Adopt || ds[0].Seen.Binding != 1 {
+		t.Fatalf("startup decisions %+v, want window 1 adopted alone", ds)
+	}
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 2})
+	expectNone(t, out, 200*time.Millisecond)
+	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+	shrunk := withKind(twoWindows(), kindNotStandard, 2)
+	shrunk.windows[1].Frame = layout.Rect{X: 10, Y: 10, W: 100, H: 100}
+	b.Publish(current(shrunk))
+	b.Publish(DisplayQuiet{Stamp: event.Now()})
+	expectNone(t, out, 300*time.Millisecond)
+	if n := recordedWindows(t, st); n != 1 {
+		t.Fatalf("%d windows recorded, want window 1 alone", n)
+	}
+}
+
+// A bound window whose kind settles as not standard has its record marked by
+// a change whose outcome for it is unkept. From then on a user move does not
+// move its target, and a display change that displaces it does not put it
+// back.
+func TestModelABoundWindowSettledAsNotStandardIsMarkedAndThenNeitherFollowedNorPut(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(twoWindows()))
+	decisionsOf(t, out, 2)
+	win := mustWindow(t, st, loginTime(), 1)
+	change := markOne(t, b, st, win)
+	entries, err := st.Journal(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unkept := false
+	for _, e := range entries {
+		for _, ev := range e.Events {
+			unkept = unkept || (e.ID == change && ev.Kind == "unkept" && ev.App == "A")
+		}
+	}
+	if !unkept {
+		t.Fatalf("change %d that marked window 1's record has no unkept outcome for it: %+v", change, entries)
+	}
+
+	moved := withKind(twoWindows(), kindNotStandard, 1)
+	moved.windows[0].Frame.X = 400 // the user's: no display change
+	b.Publish(current(moved))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1})
+	notKept(t, out, 1, 300*time.Millisecond, "a user move")
+	r, err := st.Window(win)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Targets) != 1 || r.Targets[0].Frame.X != 0 {
+		t.Fatalf("after a user move window 1's targets are %+v, want its target at x=0 kept", r.Targets)
+	}
+
+	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+	shrunk := withKind(twoWindows(), kindNotStandard, 1)
+	shrunk.windows[0].Frame = layout.Rect{X: 0, Y: 0, W: 50, H: 50}
+	b.Publish(current(shrunk))
+	b.Publish(DisplayQuiet{Stamp: event.Now()})
+	notKept(t, out, 1, 300*time.Millisecond, "a display change")
+}
+
+// movedWhileMarked marks window 1's record as markOne does, then has the
+// user move window 1 to x=400, which leaves its target at x=0. It returns
+// the change that marked the record.
+func movedWhileMarked(t *testing.T, b *bus.Bus, out *bus.Subscription, st *store.Store, win int64) int64 {
+	t.Helper()
+	change := markOne(t, b, st, win)
+	moved := withKind(twoWindows(), kindNotStandard, 1)
+	moved.windows[0].Frame.X = 400
+	b.Publish(current(moved))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 1})
+	notKept(t, out, 1, 300*time.Millisecond, "a user move of a marked window")
+	return change
+}
+
+// undo of the change that marked a record clears the mark, journaled as
+// undone, and marks the window dirty: the next tick puts the window, read
+// as standard again, back to its target with no display change.
+func TestModelUndoOfTheChangeThatMarkedARecordClearsTheMarkAndTheNextTickPutsTheWindow(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(twoWindows()))
+	decisionsOf(t, out, 2)
+	win := mustWindow(t, st, loginTime(), 1)
+	change := movedWhileMarked(t, b, out, st, win)
+	standard := twoWindows()
+	standard.windows[0].Frame.X = 400
+	b.Publish(current(standard)) // its kind settled standard again; no reconciliation of its own here
+	if _, _, err := st.Undo(change, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := st.Window(win); err != nil || r.UnkeptBy != 0 {
+		t.Fatalf("after undo of change %d window 1's record is marked by %d (%v), want unmarked", change, r.UnkeptBy, err)
+	}
+	entries, err := st.Journal(1)
+	if err != nil || len(entries) != 1 || entries[0].Cause != "undo" || len(entries[0].Events) != 1 ||
+		entries[0].Events[0].Kind != "undone" || entries[0].Events[0].App != "A" {
+		t.Fatalf("journal %+v (%v), want an undo change with window 1 undone", entries, err)
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	_, pw := untilPut(t, out)
+	if len(pw.Decisions) != 1 || pw.Decisions[0].Seen.Binding != 1 {
+		t.Fatalf("put wanted %+v, want window 1", pw.Decisions)
+	}
+}
+
+// After undo clears a mark, a window whose settled kind is still not
+// standard is marked again at its next reconciliation, the tick the undo's
+// dirty mark brings, by a change of its own, and is not put.
+func TestModelAfterUndoAWindowStillNotStandardIsMarkedAgainAtItsNextReconciliation(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(twoWindows()))
+	decisionsOf(t, out, 2)
+	win := mustWindow(t, st, loginTime(), 1)
+	change := movedWhileMarked(t, b, out, st, win)
+	if _, _, err := st.Undo(change, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	notKept(t, out, 1, 300*time.Millisecond, "the tick after the undo")
+	if again := awaitMark(t, st, win); again == change {
+		t.Fatalf("window 1's record marked by change %d, the undone one; want a new change", again)
+	}
+}
+
+// A window that comes back in a later login binds to its record though the
+// record is marked, and is not kept: not put at its binding, and neither
+// followed nor put once its kind settles as standard. Window 2's record,
+// unmarked, is bound and put beside it.
+func TestModelAFreshWindowBoundToAMarkedRecordIsNotKeptWhateverItsKind(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(twoWindows()))
+	decisionsOf(t, out1, 2)
+	settleTitles(t, b1, st, day(7), twoWindows(), 1, 2)
+	win := mustWindow(t, st, day(7), 1)
+	markOne(t, b1, st, win)
+	b1.Close()
+
+	b, out := restartModel(t, st, 8)
+	b.Publish(current(withKind(relogged(), kindUnknown, 11, 12))) // fresh windows: no kind settled yet
+	kinds, put := untilPut(t, out)
+	if now, _ := st.WindowByBinding(day(8), 11); now != win {
+		t.Fatalf("window 11 bound to record %d, want window 1's marked record %d", now, win)
+	}
+	for _, k := range kinds[11] {
+		if k != arrangement.Unkept {
+			t.Fatalf("window 11, bound to a marked record: %v, want it neither followed nor put", kinds[11])
+		}
+	}
+	wanted := map[uint32]bool{}
+	for _, d := range put.Decisions {
+		wanted[d.Seen.Binding] = true
+	}
+	if wanted[11] || !wanted[12] {
+		t.Fatalf("put wanted for %v, want 12 alone", wanted)
+	}
+	b.Publish(PutEnded{Stamp: event.Now()})
+	notKept(t, out, 11, 300*time.Millisecond, "the put of window 12")
+	standard := relogged()
+	standard.windows[0].Frame.X = 400
+	b.Publish(current(standard)) // 11 settles standard, moved by the user
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 11})
+	notKept(t, out, 11, 300*time.Millisecond, "window 11 settled standard and moved")
+	if r, err := st.Window(win); err != nil || r.UnkeptBy == 0 {
+		t.Fatalf("window 1's record unmarked (%v) after its window settled standard, want the mark kept", err)
+	}
+}
+
+// A window of unknown kind bound to an unmarked record is kept as today: in
+// a later login windows 11 and 12, no kind settled, bind to their records
+// and are put. A new window 13 beside them, also of unknown kind, is not
+// recorded.
+func TestModelAWindowOfUnknownKindBoundToAnUnmarkedRecordIsPut(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(twoWindows()))
+	decisionsOf(t, out1, 2)
+	settleTitles(t, b1, st, day(7), twoWindows(), 1, 2)
+	b1.Close()
+
+	b, out := restartModel(t, st, 8)
+	after := relogged()
+	after.windows = append(after.windows, layout.LiveWindow{ID: 13, OwnerPID: 22, OwnerName: "C", Title: "new", Frame: layout.Rect{X: 5, Y: 5, W: 60, H: 60}})
+	after.winSpace[13] = 100
+	after.all = append(after.all, layout.ListedWindow{ID: 13, OwnerName: "C", Title: "new"})
+	b.Publish(current(withKind(after, kindUnknown, 11, 12, 13)))
+	kinds, put := untilPut(t, out)
+	wanted := map[uint32]bool{}
+	for _, d := range put.Decisions {
+		wanted[d.Seen.Binding] = true
+	}
+	for _, wid := range []uint32{11, 12} {
+		if ks := kinds[wid]; len(ks) != 1 || ks[0] != arrangement.Put || !wanted[wid] {
+			t.Fatalf("window %d of unknown kind: %v, put wanted %v; want bound and put", wid, ks, wanted[wid])
+		}
+	}
+	if ks := kinds[13]; len(ks) != 0 {
+		t.Fatalf("new window 13 of unknown kind: %v, want no decision", ks)
+	}
+	if win, err := st.WindowByBinding(day(8), 13); err != nil || win != 0 {
+		t.Fatalf("new window 13 of unknown kind recorded as %d (%v), want no record", win, err)
 	}
 }

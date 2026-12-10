@@ -982,6 +982,7 @@ type WindowRecord struct {
 	App, Bundle, Title string
 	FirstSeen          time.Time
 	Targets            []Target
+	UnkeptBy           int64 // the change that marked the record not standard, 0 when unmarked
 }
 
 // Binding is one login session's window-server id for a window.

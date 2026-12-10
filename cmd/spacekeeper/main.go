@@ -185,7 +185,22 @@ type snapshot struct {
 	// two consecutive reads of it agreed on, a read being the read after one
 	// of its events or validation's full read (the screen's readTitle).
 	settled map[uint32]string
+	// kinds maps a window to its settled kind: the latest standard or not
+	// standard two consecutive checks of it agreed on (DESIGN.md, Current).
+	kinds map[uint32]windowKind
 }
+
+// windowKind is what a window is by its app's Accessibility list: standard
+// when the app lists it with subrole AXStandardWindow, not standard when it
+// lists it with another subrole or omits it while listing another of its
+// windows on that space, unknown otherwise.
+type windowKind int
+
+const (
+	kindUnknown windowKind = iota
+	kindStandard
+	kindNotStandard
+)
 
 // windowManagerBundle is the system process whose windows (the Mission
 // Control highlight overlay, tiling handles) are never an app's.
@@ -422,6 +437,9 @@ func (s *snapshot) lists(wid uint32) bool {
 // settledTitle is the window's settled title, "" while none is.
 func (s *snapshot) settledTitle(wid uint32) string { return s.settled[wid] }
 
+// settledKind is the window's settled kind, kindUnknown while none is.
+func (s *snapshot) settledKind(wid uint32) windowKind { return s.kinds[wid] }
+
 // clone is a deep copy: the screen publishes Current by value.
 func (s *snapshot) clone() *snapshot {
 	c := &snapshot{
@@ -438,9 +456,13 @@ func (s *snapshot) clone() *snapshot {
 		fsSpaceOf: make(map[uint32]uint64, len(s.fsSpaceOf)),
 		order:     make(map[string][]uint64, len(s.order)),
 		settled:   make(map[uint32]string, len(s.settled)),
+		kinds:     make(map[uint32]windowKind, len(s.kinds)),
 	}
 	for k, v := range s.settled {
 		c.settled[k] = v
+	}
+	for k, v := range s.kinds {
+		c.kinds[k] = v
 	}
 	for i, d := range s.displays {
 		c.displays[i] = layout.CurrentDisplay{UUID: d.UUID, Spaces: append([]layout.CurrentSpace(nil), d.Spaces...), Visible: d.Visible}

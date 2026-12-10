@@ -85,6 +85,7 @@ const (
 	Clean              // a dirty window is at its target
 	Put                // a dirty window is off target: act where possible
 	Failed             // a put did not take; the target stays, nothing more is tried until the next cause
+	Unkept             // a bound window settled as not standard: its record is marked, and it is neither put nor followed
 )
 
 // Decision is what a look means for one window.
