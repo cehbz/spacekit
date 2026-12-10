@@ -1,8 +1,5 @@
-/spaceswitch
-/spacekeeper
+/build/
 .DS_Store
-# signing secrets / local config — never commit
+# signing secrets: never commit
 *.p12
 *.pem
-*.keychain-db
-signing.local.mk
