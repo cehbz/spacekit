@@ -773,11 +773,13 @@ func (s *Store) version(column string, change, win int64) (*arrangement.Placemen
 	return &p, nil
 }
 
-// Undo reverts the placements a change opened. A window whose placement from
-// that change is still current gets back the one the change closed, or none
-// if it had none, and is dirty so the agent puts it there. A window whose
-// placement has changed again since is skipped. An undo that reverts nothing
-// writes nothing.
+// Undo reverts a change: the placements it opened and the not-standard marks
+// it set. A window whose placement from that change is still current gets
+// back the one the change closed, or none if it had none, and is dirty so the
+// agent puts it there; a window whose placement has changed again since is
+// skipped. A window whose mark is still the change's is unmarked and dirty in
+// every arrangement it has a target in, so the agent reconciles it again. An
+// undo that reverts nothing writes nothing.
 func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -811,18 +813,41 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 	if err := rows.Close(); err != nil {
 		return 0, 0, err
 	}
+	rows, err = tx.Query(`SELECT id FROM window WHERE unkept_by = ? ORDER BY id`, change)
+	if err != nil {
+		return 0, 0, err
+	}
+	var marked []int64
+	for rows.Next() {
+		var win int64
+		if err := rows.Scan(&win); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		marked = append(marked, win)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, 0, err
+	}
 	var undo int64
+	begin := func() error {
+		if undo != 0 {
+			return nil
+		}
+		res, err := tx.Exec(`INSERT INTO change(at, cause, note) VALUES (?, 'undo', ?)`, at.UnixMilli(), fmt.Sprintf("of change %d", change))
+		if err != nil {
+			return err
+		}
+		undo, _ = res.LastInsertId()
+		return nil
+	}
 	for _, v := range vs {
 		if !v.current {
 			skipped++
 			continue
 		}
-		if undo == 0 {
-			res, err := tx.Exec(`INSERT INTO change(at, cause, note) VALUES (?, 'undo', ?)`, at.UnixMilli(), fmt.Sprintf("of change %d", change))
-			if err != nil {
-				return 0, 0, err
-			}
-			undo, _ = res.LastInsertId()
+		if err := begin(); err != nil {
+			return 0, 0, err
 		}
 		if _, err := tx.Exec(`UPDATE placement SET closed_by = ? WHERE id = ?`, undo, v.id); err != nil {
 			return 0, 0, err
@@ -837,6 +862,23 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 			return 0, 0, err
 		}
 		if err := event(tx, undo, v.win, "undone"); err != nil {
+			return 0, 0, err
+		}
+		reverted++
+	}
+	for _, win := range marked {
+		if err := begin(); err != nil {
+			return 0, 0, err
+		}
+		if _, err := tx.Exec(`UPDATE window SET unkept_by = NULL WHERE id = ?`, win); err != nil {
+			return 0, 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO owed(window_id, arrangement_id, progress, since)
+			SELECT window_id, arrangement_id, 0, ?1 FROM placement WHERE window_id = ?2 AND closed_by IS NULL
+			ON CONFLICT(window_id, arrangement_id) DO UPDATE SET progress = 0`, undo, win); err != nil {
+			return 0, 0, err
+		}
+		if err := event(tx, undo, win, "undone"); err != nil {
 			return 0, 0, err
 		}
 		reverted++
