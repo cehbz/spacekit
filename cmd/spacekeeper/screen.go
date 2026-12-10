@@ -59,12 +59,13 @@ type screen struct {
 	lastTitle                map[uint32]string     // each window's title at its latest read
 	lastKind                 map[uint32]windowKind // each window's kind at its latest check
 	axLost                   bool                  // the latest Accessibility list was read without the grant
+	axFailed                 map[int]bool          // apps whose Accessibility lists failed since they last listed, by pid
 	sendFailing, overflowing bool
 }
 
 // newScreen subscribes at once; run takes the seed read.
 func newScreen(b *bus.Bus, r reader, onMain func(func())) *screen {
-	return &screen{b: b, r: r, onMain: onMain, send: skylight.RequestWindowNotifications,
+	return &screen{b: b, r: r, onMain: onMain, send: skylight.RequestWindowNotifications, axFailed: map[int]bool{},
 		sub: b.Subscribe("screen", event.WindowAttached{}, event.WindowDetached{}, event.WindowMoved{}, event.WindowResized{},
 			event.WindowDestroyed{}, event.SpaceCreated{}, event.SpaceDestroyed{}, event.SpaceSwitched{}, event.DisplayReconfigured{},
 			Tick{})}
@@ -430,7 +431,7 @@ func (s *screen) checkKind(p *snapshot, w layout.LiveWindow, lists map[int]map[u
 	if !placed || !p.current[sp] {
 		return false
 	}
-	k := kindIn(p, w, s.appList(w.OwnerPID, lists))
+	k := kindIn(p, w, s.appList(w.OwnerPID, w.OwnerName, lists))
 	prev, checked := s.lastKind[w.ID]
 	s.lastKind[w.ID] = k
 	if !checked || prev != k || k == kindUnknown || s.pic.kinds[w.ID] == k {
@@ -444,8 +445,9 @@ func (s *screen) checkKind(p *snapshot, w layout.LiveWindow, lists map[int]map[u
 // once per read and kept in lists; nil when the list could not be read,
 // which leaves every kind it would answer unknown. A list read without the
 // Accessibility grant is a failure, reported once each time the grant is
-// lost.
-func (s *screen) appList(pid int, lists map[int]map[uint32]string) map[uint32]string {
+// lost. An app whose list failed for any reason but the grant is logged
+// once until it lists again.
+func (s *screen) appList(pid int, app string, lists map[int]map[uint32]string) map[uint32]string {
 	if l, asked := lists[pid]; asked {
 		return l
 	}
@@ -460,6 +462,16 @@ func (s *screen) appList(pid int, lists map[int]map[uint32]string) map[uint32]st
 		log.Printf("screen: Accessibility grant back")
 	}
 	s.axLost = untrusted
+	switch {
+	case err == nil:
+		delete(s.axFailed, pid)
+	case untrusted:
+	default:
+		if !s.axFailed[pid] {
+			log.Printf("accessibility: %s (pid %d) lists no windows: %v", app, pid, err)
+		}
+		s.axFailed[pid] = true
+	}
 	if err != nil {
 		l = nil
 	}

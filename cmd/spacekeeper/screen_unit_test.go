@@ -1,9 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"log"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/cehbz/spacekit/internal/bus"
 	"github.com/cehbz/spacekit/internal/event"
 )
 
@@ -54,5 +61,57 @@ func TestScreenValidationTakesTheTitleAsRead(t *testing.T) {
 	b.Publish(Tick{Stamp: event.Now(), N: 2})
 	if got := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current.settledTitle(1); got != "Inbox" {
 		t.Fatalf("after two full reads of Inbox the settled title is %q, want Inbox", got)
+	}
+}
+
+// countingReader counts each app's Accessibility list reads.
+type countingReader struct {
+	*fakeReader
+	mu    sync.Mutex
+	asked map[int]int
+}
+
+func (c *countingReader) axList(pid int) (map[uint32]string, error) {
+	c.mu.Lock()
+	c.asked[pid]++
+	c.mu.Unlock()
+	return c.fakeReader.axList(pid)
+}
+
+func (c *countingReader) askedOf(pid int) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.asked[pid]
+}
+
+// An app whose Accessibility list fails is asked again at every read, and
+// its failures log one line until it lists again.
+func TestScreenAnAppWhoseListFailsIsAskedAtEveryReadAndLoggedOnce(t *testing.T) {
+	var logged bytes.Buffer
+	flags := log.Flags()
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(os.Stderr); log.SetFlags(flags) })
+	fr := kindReader()
+	fr.axErr = map[int]error{10: errCannotComplete}
+	r := &countingReader{fakeReader: fr, asked: map[int]int{}}
+	b := bus.New()
+	out := b.Subscribe("t", CurrentChanged{})
+	sc := newScreen(b, r, func(fn func()) { fn() })
+	sc.send = func([]uint32) error { return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go sc.run(ctx)
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	for i := 0; i < 3; i++ {
+		b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
+		expectEvent(t, out, CurrentChanged{}, time.Second)
+	}
+	if n := r.askedOf(10); n != 3 {
+		t.Fatalf("three reads after a failed list asked the app %d times, want three", n)
+	}
+	want := "accessibility: A (pid 10) lists no windows: " + errCannotComplete.Error()
+	if lines := strings.Count(logged.String(), want); lines != 1 {
+		t.Fatalf("log:\n%s\nwant one line %q, got %d", logged.String(), want, lines)
 	}
 }

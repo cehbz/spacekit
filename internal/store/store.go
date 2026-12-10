@@ -413,7 +413,8 @@ func event(tx *sql.Tx, change, win int64, kind string) error {
 
 // OweAll marks dirty, with no put progress, every window on screen (its id
 // in this login session is among live) that has a placement in the
-// arrangement. A window that is gone is not marked: nothing could clean it.
+// arrangement and whose record is not marked not standard. A window that is
+// gone is not marked: nothing could clean it.
 // It returns how many windows are dirty.
 func (s *Store) OweAll(arr int64, session, at time.Time, cause string, live []uint32) (int, error) {
 	tx, err := s.db.Begin()
@@ -433,6 +434,7 @@ func (s *Store) OweAll(arr int64, session, at time.Time, cause string, live []ui
 			SELECT p.window_id, p.arrangement_id, 0, ?1
 			FROM placement p JOIN binding b ON b.window_id = p.window_id
 			WHERE b.session = ?2 AND b.wid = ?3 AND p.arrangement_id = ?4 AND p.closed_by IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM window WHERE id = p.window_id AND unkept_by IS NOT NULL)
 			ON CONFLICT(window_id, arrangement_id) DO UPDATE SET progress = 0`, change, session.Unix(), wid, arr)
 		if err != nil {
 			return 0, err
@@ -776,7 +778,8 @@ func (s *Store) version(column string, change, win int64) (*arrangement.Placemen
 // Undo reverts a change: the placements it opened and the not-standard marks
 // it set. A window whose placement from that change is still current gets
 // back the one the change closed, or none if it had none, and is dirty so the
-// agent puts it there; a window whose placement has changed again since is
+// agent puts it there, unless its record is marked not standard: a marked
+// window is never put. A window whose placement has changed again since is
 // skipped. A window whose mark is still the change's is unmarked and dirty in
 // every arrangement it has a target in, so the agent reconciles it again. An
 // undo that reverts nothing writes nothing.
@@ -857,7 +860,8 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 			WHERE window_id = ? AND arrangement_id = ? AND closed_by = ?`, undo, v.win, v.arr, change); err != nil {
 			return 0, 0, err
 		}
-		if _, err := tx.Exec(`INSERT INTO owed(window_id, arrangement_id, progress, since) VALUES (?, ?, 0, ?)
+		if _, err := tx.Exec(`INSERT INTO owed(window_id, arrangement_id, progress, since)
+			SELECT ?1, ?2, 0, ?3 WHERE NOT EXISTS (SELECT 1 FROM window WHERE id = ?1 AND unkept_by IS NOT NULL)
 			ON CONFLICT(window_id, arrangement_id) DO UPDATE SET progress = 0`, v.win, v.arr, undo); err != nil {
 			return 0, 0, err
 		}

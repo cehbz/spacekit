@@ -145,3 +145,76 @@ func TestAMarkedRecordIsOwedNothingAndItsChangeOutlivesPrune(t *testing.T) {
 		t.Fatalf("after a prune the record is marked by %d (%v), want the mark kept", w.UnkeptBy, err)
 	}
 }
+
+// Owing every window on screen leaves a marked record undirty, and the count
+// of dirty windows leaves it out.
+func TestOweAllLeavesAMarkedRecordUndirty(t *testing.T) {
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	r := adoptNew(t, s, arr, 42, "S1", full)
+	adoptNew(t, s, arr, 43, "S1", half)
+	if err := s.Apply(arr, session, t0, "window settled",
+		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.OweAll(arr, session, t0, "owe", []uint32{42, 43})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := count(t, s, `SELECT COUNT(*) FROM owed WHERE window_id = ?`, r.Window); d != 0 {
+		t.Fatalf("owe made a marked record dirty in %d arrangement(s), want none", d)
+	}
+	if n != 1 {
+		t.Fatalf("OweAll = %d dirty, want 1: the unmarked window only", n)
+	}
+}
+
+// Undoing a placement change of a record a later change marked restores the
+// placement and leaves the record undirty.
+func TestUndoOfAPlacementChangeLeavesAMarkedRecordUndirty(t *testing.T) {
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1", "S2")
+	r := adoptNew(t, s, arr, 42, "S1", full)
+	if err := s.Apply(arr, session, t0.Add(time.Minute), "look",
+		[]arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}); err != nil {
+		t.Fatal(err)
+	}
+	moved := int64(count(t, s, `SELECT MAX(id) FROM change`))
+	if err := s.Apply(arr, session, t0.Add(2*time.Minute), "window settled",
+		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S2", half)}}); err != nil {
+		t.Fatal(err)
+	}
+	if reverted, _, err := s.Undo(moved, t0.Add(3*time.Minute)); err != nil || reverted != 1 {
+		t.Fatalf("Undo = %d, %v; want the placement reverted", reverted, err)
+	}
+	if d := count(t, s, `SELECT COUNT(*) FROM owed WHERE window_id = ?`, r.Window); d != 0 {
+		t.Fatalf("the undo made a marked record dirty in %d arrangement(s), want none", d)
+	}
+}
+
+// Undoing a change whose mark a later change superseded leaves the mark as
+// the later change set it.
+func TestUndoOfASupersededMarkLeavesTheMark(t *testing.T) {
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	r := adoptNew(t, s, arr, 42, "S1", full)
+	mark := func(at time.Time) int64 {
+		t.Helper()
+		if err := s.Apply(arr, session, at, "window settled",
+			[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+			t.Fatal(err)
+		}
+		return int64(count(t, s, `SELECT MAX(id) FROM change`))
+	}
+	first := mark(t0.Add(time.Minute))
+	later := mark(t0.Add(2 * time.Minute))
+	if reverted, _, err := s.Undo(first, t0.Add(3*time.Minute)); err != nil || reverted != 0 {
+		t.Fatalf("Undo = %d, %v; want nothing reverted", reverted, err)
+	}
+	if w, err := s.Window(r.Window); err != nil || w.UnkeptBy != later {
+		t.Fatalf("after the undo the record is marked by change %d (%v), want %d", w.UnkeptBy, err, later)
+	}
+	if d := count(t, s, `SELECT COUNT(*) FROM owed WHERE window_id = ?`, r.Window); d != 0 {
+		t.Fatalf("the undo made a marked record dirty in %d arrangement(s), want none", d)
+	}
+}
