@@ -868,7 +868,6 @@ func appNow(r arrangement.RunningApp, hidden bool) AppChanged {
 // shown, and hides an app after them, each confirmed by the app's change in
 // Current.
 func TestRestoreShowsAnAppBeforeItsWindowsStepsAndHidesAnAppAfterThem(t *testing.T) {
-	pending(t)
 	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	req := hiddenRestore()
@@ -903,7 +902,6 @@ func TestRestoreShowsAnAppBeforeItsWindowsStepsAndHidesAnAppAfterThem(t *testing
 // left unconfirmed within the step's timeout, it is reported unconfirmed, a
 // failed restore.
 func TestRestoreAnAppHideUnconfirmedWithinTheStepTimeoutIsReportedUnconfirmed(t *testing.T) {
-	pending(t)
 	b, o, out, cancel := startRestorer(t, 50*time.Millisecond)
 	defer cancel()
 	p := twoWindows()
@@ -922,7 +920,6 @@ func TestRestoreAnAppHideUnconfirmedWithinTheStepTimeoutIsReportedUnconfirmed(t 
 // A hide macOS does not take is reported unconfirmed at once, a failed
 // restore, without waiting out the step's timeout.
 func TestRestoreAnAppHideMacOSDoesNotTakeIsReportedUnconfirmedAtOnce(t *testing.T) {
-	pending(t)
 	b, o, out, cancel := startRestorer(t, 10*time.Second)
 	defer cancel()
 	o.appErr = errors.New("not delivered")
@@ -940,7 +937,6 @@ func TestRestoreAnAppHideMacOSDoesNotTakeIsReportedUnconfirmedAtOnce(t *testing.
 // A restore cancelled during its windows' steps hides no app: the hide comes
 // after the last window step, and a cancel stops the steps still to run.
 func TestRestoreCancelledDuringItsWindowsStepsHidesNoApp(t *testing.T) {
-	pending(t)
 	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	req := hiddenRestore()
