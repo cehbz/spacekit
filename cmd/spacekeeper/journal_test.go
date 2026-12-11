@@ -31,3 +31,22 @@ func TestEventLineShowsAFullscreenTarget(t *testing.T) {
 		t.Fatalf("event line\n%q\nwant\n%q", got, want)
 	}
 }
+
+// log -v shows an app's event by the app's name, with the hidden target the
+// change closed and opened, as a window's shows its placements.
+func TestEventLineShowsAnAppsHiddenTarget(t *testing.T) {
+	pending(t)
+	shown, hidden := false, true
+	for _, c := range []struct {
+		ev   store.Event
+		want string
+	}{
+		{store.Event{Kind: "adopted", App: "Anki", OfApp: true, FromHidden: &shown, ToHidden: &hidden}, "adopted   Anki  shown -> hidden"},
+		{store.Event{Kind: "adopted", App: "Anki", OfApp: true, ToHidden: &shown}, "adopted   Anki  none -> shown"},
+		{store.Event{Kind: "dirty", App: "Anki", OfApp: true}, "dirty     Anki"},
+	} {
+		if got := eventLine(c.ev); got != c.want {
+			t.Fatalf("event line\n%q\nwant\n%q", got, c.want)
+		}
+	}
+}

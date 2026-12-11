@@ -5,6 +5,7 @@ package arrangement
 
 import (
 	"math"
+	"time"
 
 	"github.com/cehbz/spacekit/internal/layout"
 )
@@ -61,19 +62,23 @@ type Recorded struct {
 	Unkept   bool // the record is marked not standard: the window is neither restored nor followed
 }
 
-// Seen is a window as a look found it.
+// Seen is a window as a look found it, with its running app.
 type Seen struct {
-	Binding            uint32
-	PID                int
-	Bundle, App, Title string
+	Binding uint32
+	RunningApp
+	Title string
 	Placement
 }
 
-// Look is one reconciliation's input: the windows in Current to reconcile, and
-// which of them changed for a system cause (a display change, a reappearance
-// after a reboot or relaunch, a restore). A window not in System changed for the
-// user.
+// Look is one reconciliation's input: the arrangement it reconciles, the login
+// session, its time and cause, the windows in Current to reconcile, and which
+// of them changed for a system cause (a display change, a reappearance after a
+// reboot or relaunch, a restore). A window not in System changed for the user.
 type Look struct {
+	Arr     int64
+	Session time.Time
+	At      time.Time
+	Cause   string
 	Windows []Seen
 	System  map[uint32]bool
 	Retry   bool // a fresh system cause: a window whose restore was already attempted is restored again rather than reported failed
@@ -99,7 +104,8 @@ type Decision struct {
 	Move, Resize bool      // Restore: what to do at this reconciliation; a fullscreen target is one Move
 }
 
-// Reconcile compares each seen window with its record. A window with no record
+// Reconcile compares each seen window with its record, and returns the Change
+// its decisions make. A window with no record
 // or no target is adopted where it is. A window at its target is clean (a
 // decision only when it was dirty). A dirty window off target that no restore has
 // tried yet was marked by an explicit instruction (the dirty command, undo, a
@@ -109,7 +115,7 @@ type Decision struct {
 // until the next cause; look.Retry is that next cause, and the window is restored
 // again. A window off target with no system cause moved for the user: the
 // target follows it. Recorded windows the look did not see are left alone.
-func Reconcile(recorded []Recorded, look Look) []Decision {
+func (look Look) Reconcile(recorded []Recorded) Change {
 	byBinding := make(map[uint32]Recorded, len(recorded))
 	for _, r := range recorded {
 		byBinding[r.Binding] = r
@@ -138,7 +144,7 @@ func Reconcile(recorded []Recorded, look Look) []Decision {
 			out = append(out, Decision{Kind: Dirty, Window: r.Window, Seen: s}, restore(r, s))
 		}
 	}
-	return out
+	return Change{Arr: look.Arr, Session: look.Session, At: look.At, Cause: look.Cause, Windows: out}
 }
 
 // restore orders a dirty window to its target: a move, a resize or both, or for

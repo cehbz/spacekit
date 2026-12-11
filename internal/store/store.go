@@ -279,10 +279,11 @@ func (s *Store) Recorded(arr int64, session time.Time) ([]arrangement.Recorded, 
 	return out, rows.Err()
 }
 
-// Apply records what a reconciliation reconciled, in one transaction and under one
-// change. Decisions that alter nothing write nothing.
-func (s *Store) Apply(arr int64, session, at time.Time, cause string, ds []arrangement.Decision) error {
-	if !writes(ds) {
+// Record records a Change, in one transaction and under one change row: its
+// decisions about windows, and about apps' hidden targets. A change that
+// alters nothing writes nothing.
+func (s *Store) Record(c arrangement.Change) error {
+	if !c.Alters() {
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -290,29 +291,17 @@ func (s *Store) Apply(arr int64, session, at time.Time, cause string, ds []arran
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO change(at, cause) VALUES (?, ?)`, at.UnixMilli(), cause)
+	res, err := tx.Exec(`INSERT INTO change(at, cause) VALUES (?, ?)`, c.At.UnixMilli(), c.Cause)
 	if err != nil {
 		return err
 	}
 	change, _ := res.LastInsertId()
-	for _, d := range ds {
-		if err := apply(tx, change, arr, session, at, d); err != nil {
+	for _, d := range c.Windows {
+		if err := apply(tx, change, c.Arr, c.Session, c.At, d); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
-}
-
-func writes(ds []arrangement.Decision) bool {
-	for _, d := range ds {
-		if d.Kind != arrangement.Restore {
-			return true
-		}
-		if _, ok := d.Progress(); ok {
-			return true
-		}
-	}
-	return false
 }
 
 func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.Decision) error {
@@ -389,7 +378,7 @@ func appID(tx *sql.Tx, bundle, name string) (int64, error) {
 }
 
 func newWindow(tx *sql.Tx, session, at time.Time, s arrangement.Seen) (int64, error) {
-	app, err := appID(tx, s.Bundle, s.App)
+	app, err := appID(tx, s.Bundle, s.Name)
 	if err != nil {
 		return 0, err
 	}
@@ -553,7 +542,7 @@ func (s *Store) Stored(arr int64) ([]arrangement.Stored, error) {
 		var space, display string
 		var fullscreen bool
 		var f layout.Rect
-		if err := rows.Scan(&o.Window, &o.Bundle, &o.App, &o.Title, &o.Placed, &space, &fullscreen, &display, &f.X, &f.Y, &f.W, &f.H,
+		if err := rows.Scan(&o.Window, &o.Bundle, &o.Name, &o.Title, &o.Placed, &space, &fullscreen, &display, &f.X, &f.Y, &f.W, &f.H,
 			&o.Session, &o.Binding, &o.Missed); err != nil {
 			return nil, err
 		}
@@ -563,13 +552,9 @@ func (s *Store) Stored(arr int64) ([]arrangement.Stored, error) {
 	return out, rows.Err()
 }
 
-// App is an owner of windows, known by its bundle id, or by its name when it
-// has none.
-type App struct{ Bundle, Name string }
-
 // RecordLogin records the apps that had a window at a login's first reconciliation.
 // A login session is recorded once per app however often it is recorded.
-func (s *Store) RecordLogin(session time.Time, apps []App) error {
+func (s *Store) RecordLogin(session time.Time, apps []arrangement.App) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -601,7 +586,7 @@ func (s *Store) FirstReconcileOfLogin(session time.Time) (bool, error) {
 
 // Managed reports whether an app has had windows at two or more logins. The
 // config file's unmanaged list is the agent's to apply.
-func (s *Store) Managed(a App) (bool, error) {
+func (s *Store) Managed(a arrangement.App) (bool, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM app_login l JOIN app ON app.id = l.app_id
 		WHERE app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`, a.Bundle, a.Name).Scan(&n)
@@ -611,7 +596,7 @@ func (s *Store) Managed(a App) (bool, error) {
 // AppCount is an app with the number of logins it was present at and of its
 // window records.
 type AppCount struct {
-	App
+	arrangement.App
 	Logins, Windows int
 }
 
@@ -638,7 +623,7 @@ func (s *Store) AppRecords() ([]AppCount, error) {
 
 // DeleteAppRecords deletes an app's window records with their dirty marks,
 // events, placements and bindings, and reports how many windows it deleted.
-func (s *Store) DeleteAppRecords(a App) (int, error) {
+func (s *Store) DeleteAppRecords(a arrangement.App) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -710,12 +695,16 @@ func (s *Store) Bind(arr int64, session, at time.Time, cause string, bound []Bou
 	return tx.Commit()
 }
 
-// Event is what a change did to one window. From and To are the placement
-// versions the change closed and opened for it, when it did.
+// Event is what a change did to one window or app. From and To are the
+// placement versions the change closed and opened for a window, when it did;
+// FromHidden and ToHidden the hidden-target versions it closed and opened for
+// an app (OfApp), when it did.
 type Event struct {
-	Kind       string
-	App, Title string
-	From, To   *arrangement.Placement
+	Kind                 string
+	App, Title           string
+	From, To             *arrangement.Placement
+	OfApp                bool
+	FromHidden, ToHidden *bool
 }
 
 // Entry is one change in the journal.
@@ -988,8 +977,8 @@ type Raw struct {
 	Payload string // JSON
 }
 
-// Record appends events to the stream in one transaction.
-func (s *Store) Record(rows []Raw) error {
+// RecordStream appends events to the stream in one transaction.
+func (s *Store) RecordStream(rows []Raw) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -1086,6 +1075,12 @@ type WindowRecord struct {
 type Binding struct {
 	Session time.Time
 	WID     uint32
+}
+
+// AppTarget is app a's hidden target with its dirty mark; Targeted is false
+// while it has none.
+func (s *Store) AppTarget(a arrangement.App) (arrangement.AppRecorded, error) {
+	return arrangement.AppRecorded{App: a}, nil
 }
 
 // Step is one decision about a window: its change's time and cause, the

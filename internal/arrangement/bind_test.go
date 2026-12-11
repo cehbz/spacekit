@@ -9,20 +9,20 @@ import (
 const thisSession = int64(1790652986)
 
 func fresh(wid uint32, title string, f layout.Rect) Seen {
-	return Seen{Binding: wid, PID: 5, Bundle: "com.google.Chrome", App: "Google Chrome", Title: title,
+	return Seen{Binding: wid, Bundle: "com.google.Chrome", Name: "Google Chrome", PID: 5, Title: title,
 		Placement: Placement{Space: "S5", Frame: f}}
 }
 
 // left is a stored Chrome window bound earlier in this login session.
 func left(win int64, title string, space string, f layout.Rect) Stored {
-	return Stored{Window: win, Bundle: "com.google.Chrome", App: "Google Chrome", Title: title,
+	return Stored{Window: win, Bundle: "com.google.Chrome", Name: "Google Chrome", Title: title,
 		Placement: Placement{Space: space, Frame: f}, Placed: true, Session: thisSession, Binding: uint32(win)}
 }
 
 // elsewhere is a stored Chrome window with a record only in another
 // arrangement: no placement here, last bound in an earlier login session.
 func elsewhere(win int64, title string) Stored {
-	return Stored{Window: win, Bundle: "com.google.Chrome", App: "Google Chrome", Title: title,
+	return Stored{Window: win, Bundle: "com.google.Chrome", Name: "Google Chrome", Title: title,
 		Session: thisSession - 86400, Binding: uint32(win)}
 }
 
@@ -118,7 +118,7 @@ func TestBindTitleAndFrameResolvesTwins(t *testing.T) {
 func TestBindSkipsLiveAndOtherApps(t *testing.T) {
 	liveOne := left(1, "autobrr", "S2", full) // still listed under its id
 	other := left(3, "autobrr", "S2", full)
-	other.Bundle, other.App = "com.apple.Safari", "Safari"
+	other.App = App{Bundle: "com.apple.Safari", Name: "Safari"}
 	got := Bind([]Seen{fresh(900, "autobrr", full)}, []Stored{liveOne, other}, thisSession, false, map[uint32]bool{900: true, 1: true}, DefaultParams())
 	if len(got) != 0 {
 		t.Fatalf("got %v, want none", got)
@@ -145,7 +145,7 @@ func TestBindNothingBetweenTwoDeadTwins(t *testing.T) {
 func TestBindAcrossLoginSessions(t *testing.T) {
 	prev := left(1, "autobrr", "S5", full)
 	prev.Session = thisSession - 86400 // an earlier login session; its id says nothing about this one
-	never := Stored{Window: 2, Bundle: "com.google.Chrome", App: "Google Chrome", Title: "Review", Placement: Placement{Space: "S5", Frame: rightHalf}, Placed: true}
+	never := Stored{Window: 2, Bundle: "com.google.Chrome", Name: "Google Chrome", Title: "Review", Placement: Placement{Space: "S5", Frame: rightHalf}, Placed: true}
 	two := []Seen{fresh(900, "autobrr", full), fresh(901, "Review", rightHalf)}
 	got := Bind(two, []Stored{prev, never}, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams())
 	if got[900] != 1 || got[901] != 2 {
@@ -207,9 +207,9 @@ func TestBindCountRuleKeepsOtherText(t *testing.T) {
 // A fullscreen window has no frame to compare: a fullscreen candidate binds
 // a fullscreen window on title only.
 func TestBindFullscreenOffersNoFrameEvidence(t *testing.T) {
-	stored := []Stored{{Window: 1, Bundle: "com.google.Chrome", App: "Google Chrome", Title: "autobrr",
+	stored := []Stored{{Window: 1, Bundle: "com.google.Chrome", Name: "Google Chrome", Title: "autobrr",
 		Placement: FullscreenOn("D1"), Placed: true, Session: thisSession - 86400, Binding: 1}}
-	renamed := Seen{Binding: 900, PID: 5, Bundle: "com.google.Chrome", App: "Google Chrome", Title: "renamed", Placement: FullscreenOn("D1")}
+	renamed := Seen{Binding: 900, Bundle: "com.google.Chrome", Name: "Google Chrome", PID: 5, Title: "renamed", Placement: FullscreenOn("D1")}
 	other := fresh(901, "other", odd) // a second fresh window of the app
 	if got := Bind([]Seen{renamed, other}, stored, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: fullscreen windows offer no frame evidence", got)
@@ -361,7 +361,7 @@ func TestScoreFullscreenFreshWindowHasNoPlace(t *testing.T) {
 
 // bundled is a stored window of another app.
 func bundled(s Stored, bundle, app string) Stored {
-	s.Bundle, s.App = bundle, app
+	s.App = App{Bundle: bundle, Name: app}
 	return s
 }
 
@@ -376,7 +376,7 @@ func TestBindKnownMistakeITermFollowsSizeNotTheHostnameTitle(t *testing.T) {
 		Placement: Placement{Space: "S3", Frame: layout.Rect{X: 0, Y: 30, W: 2560, H: 1410}}, Placed: true,
 		Session: thisSession - 86400, Binding: 71}, "com.googlecode.iterm2", "iTerm2")
 	for _, title := range []string{"Charless-MacBook-Air", ""} {
-		f := Seen{Binding: 900, PID: 5, Bundle: "com.googlecode.iterm2", App: "iTerm2", Title: title,
+		f := Seen{Binding: 900, Bundle: "com.googlecode.iterm2", Name: "iTerm2", PID: 5, Title: title,
 			Placement: Placement{Space: "S1", Frame: layout.Rect{X: 0, Y: 30, W: 2560, H: 1375}}}
 		got := Bind([]Seen{f}, []Stored{hostname, display}, thisSession, true, map[uint32]bool{900: true}, DefaultParams())
 		if len(got) != 1 || got[900] != 28 {
@@ -395,7 +395,7 @@ func TestBindKnownMistakeLINELoginWindowFollowsItsSize(t *testing.T) {
 	}
 	login := line(382, "", layout.Rect{X: 588, Y: 341, W: 604, H: 421}, 117)
 	chats := line(1, "LINE", layout.Rect{X: 588, Y: 341, W: 1280, H: 705}, 118)
-	f := Seen{Binding: 900, PID: 7, Bundle: "jp.naver.line.mac", App: "LINE",
+	f := Seen{Binding: 900, Bundle: "jp.naver.line.mac", Name: "LINE", PID: 7,
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 1021, Y: 540, W: 604, H: 421}}}
 	got := Bind([]Seen{f}, []Stored{chats, login}, thisSession, true, map[uint32]bool{900: true}, DefaultParams())
 	if len(got) != 1 || got[900] != 382 {
@@ -428,7 +428,7 @@ func TestBindKnownMistakeGmailFollowsFrameNotTheLoadingTitle(t *testing.T) {
 // only candidate, which has no target in this arrangement.
 func TestBindAirOnlyLoginBindsTheOnlyCandidateWithNoTargetHere(t *testing.T) {
 	dell := bundled(Stored{Window: 16, Title: "WhatsApp", Session: thisSession - 86400, Binding: 16}, "net.whatsapp.WhatsApp", "WhatsApp")
-	f := Seen{Binding: 900, PID: 9, Bundle: "net.whatsapp.WhatsApp", App: "WhatsApp",
+	f := Seen{Binding: 900, Bundle: "net.whatsapp.WhatsApp", Name: "WhatsApp", PID: 9,
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 200, Y: 120, W: 1000, H: 700}}}
 	got := Bind([]Seen{f}, []Stored{dell}, thisSession, true, map[uint32]bool{900: true}, DefaultParams())
 	if len(got) != 1 || got[900] != 16 {
@@ -498,7 +498,7 @@ func TestBindMoreFreshWindowsThanCandidatesBindsTheBestSupported(t *testing.T) {
 func TestBindNeverAcrossApps(t *testing.T) {
 	chrome := left(1, "autobrr", "S5", odd)
 	safari := fresh(900, "autobrr", odd)
-	safari.Bundle, safari.App = "com.apple.Safari", "Safari"
+	safari.App = App{Bundle: "com.apple.Safari", Name: "Safari"}
 	if got := Bind([]Seen{safari}, []Stored{chrome}, thisSession, true, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: the record is another app's", got)
 	}

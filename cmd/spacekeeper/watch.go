@@ -85,7 +85,10 @@ func seenWindows(s *snapshot) []arrangement.Seen {
 			continue
 		}
 		out = append(out, arrangement.Seen{
-			Binding: l.ID, PID: l.OwnerPID, Bundle: l.BundleID, App: l.OwnerName, Title: l.Title, Placement: p,
+			Binding: l.ID,
+			Bundle:  l.BundleID, Name: l.OwnerName, PID: l.OwnerPID,
+			Title:     l.Title,
+			Placement: p,
 		})
 	}
 	return out
@@ -111,7 +114,7 @@ func logDecisions(cause string, ds []arrangement.Decision) {
 		}
 		return s.Title
 	}
-	name := func(s arrangement.Seen) string { return s.App + " | " + title(s) }
+	name := func(s arrangement.Seen) string { return s.Name + " | " + title(s) }
 	var touched []string
 	named := map[uint32]bool{}
 	touch := func(s arrangement.Seen) {
@@ -136,7 +139,7 @@ func logDecisions(cause string, ds []arrangement.Decision) {
 			}
 		case arrangement.Failed:
 			failed++
-			failures.fail(titledFailure("restore failed: "+d.Seen.App+" | ", title(d.Seen),
+			failures.fail(titledFailure("restore failed: "+d.Seen.Name+" | ", title(d.Seen),
 				fmt.Sprintf(" at %s; target %s", placementText(d.Seen.Placement), placementText(d.Want))))
 		case arrangement.Unkept:
 			unkept++

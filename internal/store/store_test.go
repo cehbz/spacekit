@@ -56,13 +56,13 @@ func arrangementWith(t *testing.T, s *Store, displaySet string, keys ...string) 
 }
 
 func seen(wid uint32, space string, f layout.Rect) arrangement.Seen {
-	return arrangement.Seen{Binding: wid, PID: 9, Bundle: "com.example", App: "Example", Title: "t",
+	return arrangement.Seen{Binding: wid, Bundle: "com.example", Name: "Example", PID: 9, Title: "t",
 		Placement: arrangement.Placement{Space: space, Frame: f}}
 }
 
 func adoptNew(t *testing.T, s *Store, arr int64, wid uint32, space string, f layout.Rect) arrangement.Recorded {
 	t.Helper()
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(wid, space, f)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(wid, space, f)}}}); err != nil {
 		t.Fatal(err)
 	}
 	rs, err := s.Recorded(arr, session)
@@ -130,7 +130,7 @@ func TestAdoptAgainClosesTheOldVersion(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	r := adoptNew(t, s, arr, 42, "S1", full)
-	err := s.Apply(arr, session, t0.Add(time.Minute), "look", []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}})
+	err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(time.Minute), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,13 +176,13 @@ func TestDirtyThenClean(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	r := adoptNew(t, s, arr, 42, "S1", full)
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S1", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S1", half)}}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := one(t, s, arr); !got.Dirty || got.Progress != arrangement.Untried || got.Frame != full {
 		t.Fatalf("dirty keeps its placement: %+v", got)
 	}
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Clean, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Clean, Window: r.Window, Seen: seen(42, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := one(t, s, arr); got.Dirty {
@@ -202,7 +202,7 @@ func TestRestoreRecordsProgress(t *testing.T) {
 		{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S2", half)},
 		{Kind: arrangement.Restore, Window: r.Window, Seen: seen(42, "S2", half), Want: want, Move: true, Resize: true},
 	}
-	if err := s.Apply(arr, session, t0, "look", ds); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: ds}); err != nil {
 		t.Fatal(err)
 	}
 	if got := one(t, s, arr); got.Progress != arrangement.Attempted {
@@ -216,7 +216,7 @@ func TestIdleRestoreWritesNothing(t *testing.T) {
 	r := adoptNew(t, s, arr, 42, "S1", full)
 	before := count(t, s, `SELECT COUNT(*) FROM change`)
 	idle := arrangement.Decision{Kind: arrangement.Restore, Window: r.Window, Seen: seen(42, "S1", half), Want: arrangement.Placement{Space: "S1", Frame: full}}
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{idle}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{idle}}); err != nil {
 		t.Fatal(err)
 	}
 	if after := count(t, s, `SELECT COUNT(*) FROM change`); after != before {
@@ -229,12 +229,12 @@ func TestFailedKeepsTheTarget(t *testing.T) {
 	arr := arrangementWith(t, s, "D1", "S1")
 	r := adoptNew(t, s, arr, 42, "S1", full)
 	ds := []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S1", half)}}
-	if err := s.Apply(arr, session, t0, "look", ds); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: ds}); err != nil {
 		t.Fatal(err)
 	}
 	failed := arrangement.Decision{Kind: arrangement.Failed, Window: r.Window, Seen: seen(42, "S1", half),
 		Want: arrangement.Placement{Space: "S1", Frame: full}}
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{failed}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{failed}}); err != nil {
 		t.Fatal(err)
 	}
 	got := one(t, s, arr)
@@ -255,7 +255,7 @@ func TestFailedMarksAnAttempt(t *testing.T) {
 		{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S1", half)},
 		{Kind: arrangement.Failed, Window: r.Window, Seen: seen(42, "S1", half), Want: arrangement.Placement{Space: "S1", Frame: full}},
 	}
-	if err := s.Apply(arr, session, t0, "look", failed); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: failed}); err != nil {
 		t.Fatal(err)
 	}
 	if got := one(t, s, arr); !got.Dirty || got.Progress != arrangement.Attempted {
@@ -271,11 +271,11 @@ func TestAdoptOfADirtyWindowCleansIt(t *testing.T) {
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	r := adoptNew(t, s, arr, 42, "S1", full)
 	ds := []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S1", half)}}
-	if err := s.Apply(arr, session, t0, "look", ds); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: ds}); err != nil {
 		t.Fatal(err)
 	}
 	ds = []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}
-	if err := s.Apply(arr, session, t0, "look", ds); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: ds}); err != nil {
 		t.Fatal(err)
 	}
 	got := one(t, s, arr)
@@ -296,7 +296,7 @@ func TestMarkAllDirtyMarksPlacedWindowsOfThisLoginSessionAndResetsProgress(t *te
 		{Kind: arrangement.Dirty, Window: a.Window, Seen: seen(1, "S2", half)},
 		{Kind: arrangement.Restore, Window: a.Window, Seen: seen(1, "S2", half), Want: arrangement.Placement{Space: "S1", Frame: full}, Move: true},
 	}
-	if err := s.Apply(arr, session, t0, "look", moved); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: moved}); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.MarkAllDirty(arr, session, t0, "display change", []uint32{1, 2})
@@ -327,7 +327,7 @@ func TestDirtyUntriedListsThisLoginSessionsMarkedWindows(t *testing.T) {
 		{Kind: arrangement.Dirty, Window: b.Window, Seen: seen(2, "S2", half)},
 		{Kind: arrangement.Restore, Window: b.Window, Seen: seen(2, "S2", half), Want: arrangement.Placement{Space: "S1", Frame: full}, Move: true, Resize: true},
 	}
-	if err := s.Apply(arr, session, t0, "display settled", tried); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "display settled", Windows: tried}); err != nil {
 		t.Fatal(err)
 	}
 	ids, err := s.DirtyUntried(arr, session)
@@ -490,7 +490,7 @@ func TestMigrationDropsDisturbance(t *testing.T) {
 func TestStoredCarriesTheLatestBinding(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S2")
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "autobrr", "S2", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "autobrr", "S2", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := s.Stored(arr)
@@ -506,7 +506,7 @@ func TestStoredCarriesTheLatestBinding(t *testing.T) {
 func TestBindGivesAStoredWindowAFreshIdAndMarksItDirty(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S2", "S5")
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "autobrr", "S2", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "autobrr", "S2", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := s.Stored(arr)
@@ -540,10 +540,10 @@ func TestJournalShowsWhatEachChangeDid(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	r := adoptNew(t, s, arr, 42, "S1", full) // change 1: first sighting
-	if err := s.Apply(arr, session, t0.Add(time.Minute), "look", []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(time.Minute), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(arr, session, t0.Add(2*time.Minute), "look", []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S2", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(2 * time.Minute), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S2", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	j, err := s.Journal(10)
@@ -577,7 +577,7 @@ func TestUndoRestoresThePriorPlacementAndMarksTheWindowDirty(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	r := adoptNew(t, s, arr, 42, "S1", full)
-	if err := s.Apply(arr, session, t0.Add(time.Minute), "look", []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(time.Minute), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}}); err != nil {
 		t.Fatal(err)
 	}
 	bad := int64(count(t, s, `SELECT MAX(id) FROM change`))
@@ -599,9 +599,9 @@ func TestUndoLeavesWindowsThatChangedAgain(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1", "S2", "S3")
 	r := adoptNew(t, s, arr, 42, "S1", full)
-	s.Apply(arr, session, t0.Add(time.Minute), "look", []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}})
+	s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(time.Minute), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}})
 	bad := int64(count(t, s, `SELECT MAX(id) FROM change`))
-	s.Apply(arr, session, t0.Add(2*time.Minute), "look", []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S3", full)}})
+	s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(2 * time.Minute), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S3", full)}}})
 	before := count(t, s, `SELECT COUNT(*) FROM change`)
 	reverted, skipped, err := s.Undo(bad, t0.Add(3*time.Minute))
 	if err != nil || reverted != 0 || skipped != 1 {
@@ -642,15 +642,15 @@ func TestPruneDropsOldHistoryAndKeepsWhatIsCurrent(t *testing.T) {
 	oldSession := session.Add(-100 * 24 * time.Hour)
 
 	// A window of this login session with one stale version and a current one.
-	if err := s.Apply(arr, session, old, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(1, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: old, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(1, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	live := one(t, s, arr)
-	if err := s.Apply(arr, session, old.Add(time.Hour), "look", []arrangement.Decision{{Kind: arrangement.Adopt, Window: live.Window, Seen: seen(1, "S2", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: old.Add(time.Hour), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: live.Window, Seen: seen(1, "S2", half)}}}); err != nil {
 		t.Fatal(err)
 	}
 	// A window last bound in a login session long ago.
-	if err := s.Apply(arr, oldSession, old, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(2, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: oldSession, At: old, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(2, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -690,7 +690,7 @@ func TestMarkAllDirtyMarksOnlyWindowsOnScreenEachOnce(t *testing.T) {
 	if err := s.Bind(arr, session, t0, "relaunch", []Bound{{Window: a.Window, Seen: seen(9, "S1", full)}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Clean, Window: a.Window, Seen: seen(9, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Clean, Window: a.Window, Seen: seen(9, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.MarkAllDirty(arr, session, t0, "display change", []uint32{9})
@@ -712,7 +712,7 @@ func TestStreamRoundTrip(t *testing.T) {
 		{At: at, Kind: "window moved", Payload: `{"Window":7}`},
 		{At: at.Add(time.Second), Kind: "window quiet", Payload: `{"Window":7}`},
 	}
-	if err := s.Record(rows); err != nil {
+	if err := s.RecordStream(rows); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Stream(0, time.Time{})
@@ -736,7 +736,7 @@ func TestStreamRoundTrip(t *testing.T) {
 func TestPruneStream(t *testing.T) {
 	s := open(t)
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	s.Record([]Raw{{At: at, Kind: "a"}, {At: at.Add(48 * time.Hour), Kind: "b"}})
+	s.RecordStream([]Raw{{At: at, Kind: "a"}, {At: at.Add(48 * time.Hour), Kind: "b"}})
 	n, err := s.PruneStream(at.Add(24 * time.Hour))
 	if err != nil || n != 1 {
 		t.Fatalf("PruneStream = %d, %v; want 1", n, err)
@@ -752,7 +752,7 @@ func TestStoredReturnsWindowsPlacedElsewhereUnplaced(t *testing.T) {
 	s := open(t)
 	air, _ := s.Arrangement("D1")
 	dual := arrangementWith(t, s, "D1,D2", "S9")
-	if err := s.Apply(dual, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "autobrr", "S9", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: dual, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "autobrr", "S9", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	st, err := s.Stored(air)
@@ -760,7 +760,7 @@ func TestStoredReturnsWindowsPlacedElsewhereUnplaced(t *testing.T) {
 		t.Fatalf("Stored(air) = %+v, %v; want the dual-only window", st, err)
 	}
 	o := st[0]
-	if o.Placed || o.Space != "" || o.Title != "autobrr" || o.Bundle != "com.example" || o.App != "Example" || o.Session != session.Unix() || o.Binding != 42 {
+	if o.Placed || o.Space != "" || o.Title != "autobrr" || o.Bundle != "com.example" || o.Name != "Example" || o.Session != session.Unix() || o.Binding != 42 {
 		t.Fatalf("stored = %+v; want unplaced, with title, app and latest binding", o)
 	}
 	st, _ = s.Stored(dual)
@@ -775,7 +775,7 @@ func TestBindToAWindowUnplacedHereIsNotDirty(t *testing.T) {
 	s := open(t)
 	air, _ := s.Arrangement("D1")
 	dual := arrangementWith(t, s, "D1,D2", "S9")
-	if err := s.Apply(dual, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "autobrr", "S9", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: dual, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "autobrr", "S9", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := s.Stored(air)
@@ -805,13 +805,13 @@ func TestAppsAreKeyedByBundleOrName(t *testing.T) {
 	arr := arrangementWith(t, s, "D1", "S1")
 	a := seenTitled(1, "a", "S1", full)
 	b := seenTitled(2, "b", "S1", half)
-	b.App = "Example (Renamed)"
+	b.Name = "Example (Renamed)"
 	c := seenTitled(3, "c", "S1", full)
-	c.Bundle, c.App = "", "term"
+	c.App = arrangement.App{Bundle: "", Name: "term"}
 	d := seenTitled(4, "d", "S1", half)
-	d.Bundle, d.App = "", "sh"
+	d.App = arrangement.App{Bundle: "", Name: "sh"}
 	for _, w := range []arrangement.Seen{a, b, c, d} {
-		if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: w}}); err != nil {
+		if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: w}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -927,7 +927,7 @@ func TestHistoryListsAWindowsDecisionsInOrder(t *testing.T) {
 		{"restore ended", []arrangement.Decision{{Kind: arrangement.Clean, Window: r.Window, Seen: seen(42, "S1", full)}}},
 	}
 	for i, st := range steps {
-		if err := s.Apply(arr, session, t0.Add(time.Duration(i+1)*time.Second), st.cause, st.ds); err != nil {
+		if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(time.Duration(i+1) * time.Second), Cause: st.cause, Windows: st.ds}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -963,7 +963,7 @@ func TestWindowRecordCarriesTargetsAndBindings(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	r := adoptNew(t, s, arr, 42, "S1", full)
-	if err := s.Apply(arr, session, t0, "display settled", []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S1", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "display settled", Windows: []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S1", half)}}}); err != nil {
 		t.Fatal(err)
 	}
 	win, err := s.WindowByBinding(session, 42)
@@ -1000,7 +1000,7 @@ func seenAs(wid uint32, p arrangement.Placement) arrangement.Seen {
 // adoptAt records that window win (wid in this login session) is now at p.
 func adoptAt(t *testing.T, s *Store, arr int64, at time.Time, win int64, wid uint32, p arrangement.Placement) {
 	t.Helper()
-	if err := s.Apply(arr, session, at, "window settled", []arrangement.Decision{{Kind: arrangement.Adopt, Window: win, Seen: seenAs(wid, p)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: at, Cause: "window settled", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: win, Seen: seenAs(wid, p)}}}); err != nil {
 		t.Fatalf("recording %+v: %v", p, err)
 	}
 }
@@ -1076,7 +1076,7 @@ func TestMigrationGivesSpacesAFullscreenColumn(t *testing.T) {
 func TestBindWithAnEmptyTitleKeepsTheRecordsTitle(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S2")
-	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "LINE", "S2", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seenTitled(42, "LINE", "S2", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := s.Stored(arr)
@@ -1111,8 +1111,8 @@ func TestRefreshTitlesKeepsTheTitleOfAWindowNowUntitled(t *testing.T) {
 func boundIn(t *testing.T, s *Store, arr int64, bundle string, in time.Time, wid uint32) int64 {
 	t.Helper()
 	w := seen(wid, "S1", full)
-	w.Bundle, w.App = bundle, bundle
-	if err := s.Apply(arr, in, in, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: w}}); err != nil {
+	w.App = arrangement.App{Bundle: bundle, Name: bundle}
+	if err := s.Record(arrangement.Change{Arr: arr, Session: in, At: in, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: w}}}); err != nil {
 		t.Fatal(err)
 	}
 	win, err := s.WindowByBinding(in, wid)
@@ -1235,12 +1235,12 @@ func TestStoredMissedCountsOnlyLoginsInWhichItsAppWasBound(t *testing.T) {
 // An app's logins are recorded, and an app is managed once it has two.
 func TestAppIsManagedAfterTwoLogins(t *testing.T) {
 	s := open(t)
-	twice := App{Bundle: "com.example", Name: "Example"}
-	once := App{Name: "term"}
-	if err := s.RecordLogin(session, []App{twice, once}); err != nil {
+	twice := arrangement.App{Bundle: "com.example", Name: "Example"}
+	once := arrangement.App{Name: "term"}
+	if err := s.RecordLogin(session, []arrangement.App{twice, once}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordLogin(session.Add(24*time.Hour), []App{twice}); err != nil {
+	if err := s.RecordLogin(session.Add(24*time.Hour), []arrangement.App{twice}); err != nil {
 		t.Fatal(err)
 	}
 	if m, err := s.Managed(twice); err != nil || !m {
@@ -1261,14 +1261,14 @@ func TestPruneKeepsAnUnboundWindowWithinKeepAndPrunesTheRest(t *testing.T) {
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	old := t0.Add(-100 * 24 * time.Hour)
 	oldSession := session.Add(-100 * 24 * time.Hour)
-	if err := s.Apply(arr, oldSession, old, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(7, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: oldSession, At: old, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(7, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	unbound, err := s.WindowByBinding(oldSession, 7)
 	if err != nil || unbound == 0 {
 		t.Fatalf("window 7 not recorded: %v", err)
 	}
-	if err := s.Apply(arr, oldSession, old, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(8, "S2", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: oldSession, At: old, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(8, "S2", half)}}}); err != nil {
 		t.Fatal(err)
 	}
 	other, err := s.WindowByBinding(oldSession, 8)
@@ -1276,7 +1276,7 @@ func TestPruneKeepsAnUnboundWindowWithinKeepAndPrunesTheRest(t *testing.T) {
 		t.Fatalf("window 8 not recorded: %v", err)
 	}
 	// The other window moved, closing a placement version before the cutoff.
-	if err := s.Apply(arr, oldSession, old.Add(time.Hour), "look", []arrangement.Decision{{Kind: arrangement.Adopt, Window: other, Seen: seen(8, "S1", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: oldSession, At: old.Add(time.Hour), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: other, Seen: seen(8, "S1", half)}}}); err != nil {
 		t.Fatal(err)
 	}
 	// The other window takes id 7 in the same login session: the first has no binding left.
@@ -1312,8 +1312,7 @@ func TestAMarkNotStandardSurvivesAReopen(t *testing.T) {
 	}
 	arr := arrangementWith(t, s, "D1", "S1")
 	r := adoptNew(t, s, arr, 42, "S1", full)
-	if err := s.Apply(arr, session, t0.Add(time.Minute), "window settled",
-		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(time.Minute), Cause: "window settled", Windows: []arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	marked := int64(count(t, s, `SELECT MAX(id) FROM change`))
@@ -1371,11 +1370,227 @@ func TestMigrationLeavesExistingRecordsUnmarked(t *testing.T) {
 		t.Fatalf("record 16 carried over marked by change %d, want unmarked", w.UnkeptBy)
 	}
 	arr := arrangementWith(t, s, "D1", "S1")
-	if err := s.Apply(arr, session, t0, "one-off: not standard",
-		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: 16, Seen: seen(149, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "one-off: not standard", Windows: []arrangement.Decision{{Kind: arrangement.Unkept, Window: 16, Seen: seen(149, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	if w, err := s.Window(16); err != nil || w.UnkeptBy == 0 {
 		t.Fatalf("record 16 after a change marked it: marked by %d (%v), want the change", w.UnkeptBy, err)
+	}
+}
+
+// exampleApp is the app of seen's windows.
+var exampleApp = arrangement.App{Bundle: "com.example", Name: "Example"}
+
+// appSeen is Example running as pid 9, hidden or shown.
+func appSeen(hidden bool) arrangement.AppSeen {
+	return arrangement.AppSeen{App: exampleApp, PID: 9, Hidden: hidden}
+}
+
+// recordApps records app decisions as one change at at.
+func recordApps(t *testing.T, s *Store, arr int64, at time.Time, ds ...arrangement.AppDecision) {
+	t.Helper()
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: at, Cause: "look", Apps: ds}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appTarget is Example's hidden target as the store holds it.
+func appTarget(t *testing.T, s *Store) arrangement.AppRecorded {
+	t.Helper()
+	r, err := s.AppTarget(exampleApp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// A Change's app decisions are recorded under the change, with its time and
+// cause, also when it decides nothing about a window.
+func TestRecordRecordsAChangesAppDecisionsUnderItsTimeAndCause(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "app changed",
+		Apps: []arrangement.AppDecision{{Kind: arrangement.Adopt, Seen: appSeen(true)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.Journal(10)
+	if err != nil || len(j) != 1 {
+		t.Fatalf("Journal = %d entries, %v; want the change", len(j), err)
+	}
+	if e := j[0]; !e.At.Equal(t0) || e.Cause != "app changed" || len(e.Events) != 1 || !e.Events[0].OfApp || e.Events[0].App != "Example" {
+		t.Fatalf("journal entry %+v, want Example's app event at t0 under cause app changed", e)
+	}
+	if got := appTarget(t, s); !got.Targeted || !got.Hidden {
+		t.Fatalf("Example's hidden target %+v, want hidden", got)
+	}
+}
+
+// An app's hidden target is versioned like a placement: an adopt closes the
+// version it replaces and opens one, and the journal shows both.
+func TestAnAppsHiddenTargetIsVersionedLikeAPlacement(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	recordApps(t, s, arr, t0, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(false)})
+	if got := appTarget(t, s); !got.Targeted || got.Hidden || got.Dirty {
+		t.Fatalf("after adopting Example shown: %+v, want a shown target, clean", got)
+	}
+	recordApps(t, s, arr, t0.Add(time.Minute), arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(true)})
+	if got := appTarget(t, s); !got.Targeted || !got.Hidden || got.Dirty {
+		t.Fatalf("after adopting Example hidden: %+v, want a hidden target, clean", got)
+	}
+	j, err := s.Journal(2)
+	if err != nil || len(j) != 2 {
+		t.Fatalf("Journal = %d entries, %v; want 2", len(j), err)
+	}
+	first, second := j[0].Events, j[1].Events
+	if len(first) != 1 || !first[0].OfApp || first[0].Kind != "adopted" || first[0].App != "Example" ||
+		first[0].FromHidden != nil || first[0].ToHidden == nil || *first[0].ToHidden {
+		t.Fatalf("first adopt: %+v, want Example's app event opening a shown target from none", first)
+	}
+	if len(second) != 1 || !second[0].OfApp || second[0].FromHidden == nil || *second[0].FromHidden ||
+		second[0].ToHidden == nil || !*second[0].ToHidden {
+		t.Fatalf("second adopt: %+v, want Example's app event from shown to hidden", second)
+	}
+}
+
+// An app is marked dirty with no restore tried, a restore or a failed restore
+// records the attempt and leaves the target, and clean takes the mark away.
+func TestAnAppIsDirtyRestoredAndCleanLikeAWindow(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	recordApps(t, s, arr, t0, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(true)})
+	recordApps(t, s, arr, t0.Add(time.Minute), arrangement.AppDecision{Kind: arrangement.Dirty, Seen: appSeen(false)})
+	if got := appTarget(t, s); !got.Hidden || !got.Dirty || got.Progress != arrangement.Untried {
+		t.Fatalf("after dirty: %+v, want the hidden target, dirty with no restore tried", got)
+	}
+	recordApps(t, s, arr, t0.Add(2*time.Minute), arrangement.AppDecision{Kind: arrangement.Restore, Seen: appSeen(false), Want: true})
+	if got := appTarget(t, s); !got.Hidden || !got.Dirty || got.Progress != arrangement.Attempted {
+		t.Fatalf("after a restore: %+v, want the hidden target, dirty with a restore tried", got)
+	}
+	recordApps(t, s, arr, t0.Add(3*time.Minute), arrangement.AppDecision{Kind: arrangement.Failed, Seen: appSeen(false), Want: true})
+	if got := appTarget(t, s); !got.Hidden || !got.Dirty || got.Progress != arrangement.Attempted {
+		t.Fatalf("after a failed restore: %+v, want the hidden target kept, still dirty", got)
+	}
+	recordApps(t, s, arr, t0.Add(4*time.Minute), arrangement.AppDecision{Kind: arrangement.Clean, Seen: appSeen(true)})
+	if got := appTarget(t, s); !got.Hidden || got.Dirty {
+		t.Fatalf("after clean: %+v, want the hidden target, clean", got)
+	}
+	var kinds []string
+	j, _ := s.Journal(5)
+	for _, e := range j {
+		for _, ev := range e.Events {
+			kinds = append(kinds, ev.Kind)
+		}
+	}
+	if strings.Join(kinds, " ") != "adopted dirty restored failed clean" {
+		t.Fatalf("journal events %v, want adopted dirty restored failed clean", kinds)
+	}
+}
+
+// One reconciliation is one change, its apps' events beside its windows'.
+func TestJournalListsAChangesAppEventsBesideItsWindowEvents(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "startup",
+		Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(42, "S1", full)}},
+		Apps:    []arrangement.AppDecision{{Kind: arrangement.Adopt, Seen: appSeen(true)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.Journal(10)
+	if err != nil || len(j) != 1 {
+		t.Fatalf("Journal = %d entries, %v; want one change", len(j), err)
+	}
+	var window, app int
+	for _, ev := range j[0].Events {
+		if ev.OfApp {
+			app++
+		} else {
+			window++
+		}
+	}
+	if window != 1 || app != 1 {
+		t.Fatalf("change events %+v, want one window's and one app's", j[0].Events)
+	}
+}
+
+// Undo restores the hidden target a change closed and marks the app dirty
+// with no restore tried, so the agent restores the app.
+func TestUndoRestoresAnAppsHiddenTargetAndMarksItDirty(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	recordApps(t, s, arr, t0, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(false)})
+	recordApps(t, s, arr, t0.Add(time.Minute), arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(true)})
+	if got := appTarget(t, s); !got.Targeted || !got.Hidden {
+		t.Fatalf("after the hide: %+v, want a hidden target", got)
+	}
+	hide := int64(count(t, s, `SELECT MAX(id) FROM change`))
+	reverted, skipped, err := s.Undo(hide, t0.Add(2*time.Minute))
+	if err != nil || reverted != 1 || skipped != 0 {
+		t.Fatalf("Undo = %d, %d, %v; want one reverted", reverted, skipped, err)
+	}
+	if got := appTarget(t, s); !got.Targeted || got.Hidden || !got.Dirty || got.Progress != arrangement.Untried {
+		t.Fatalf("after undo: %+v, want the shown target back, dirty with no restore tried", got)
+	}
+	j, _ := s.Journal(1)
+	if j[0].Cause != "undo" || len(j[0].Events) != 1 || j[0].Events[0].Kind != "undone" || !j[0].Events[0].OfApp {
+		t.Fatalf("the undo is journaled: %+v", j[0])
+	}
+}
+
+// An app whose hidden target changed again since the change is left alone,
+// as a window whose placement changed again is.
+func TestUndoLeavesAnAppWhoseHiddenTargetChangedAgain(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	recordApps(t, s, arr, t0, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(false)})
+	recordApps(t, s, arr, t0.Add(time.Minute), arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(true)})
+	if got := appTarget(t, s); !got.Targeted || !got.Hidden {
+		t.Fatalf("after the hide: %+v, want a hidden target", got)
+	}
+	hide := int64(count(t, s, `SELECT MAX(id) FROM change`))
+	recordApps(t, s, arr, t0.Add(2*time.Minute), arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(false)})
+	if got := appTarget(t, s); !got.Targeted || got.Hidden {
+		t.Fatalf("before undo: %+v, want the shown target the last adopt opened", got)
+	}
+	reverted, skipped, err := s.Undo(hide, t0.Add(3*time.Minute))
+	if err != nil || reverted != 0 || skipped != 1 {
+		t.Fatalf("Undo = %d, %d, %v; want one skipped", reverted, skipped, err)
+	}
+	if got := appTarget(t, s); got.Hidden || got.Dirty {
+		t.Fatalf("after undo: %+v, want the later shown target standing, clean", got)
+	}
+}
+
+// The dirty command marks dirty, with no restore tried, every app that has a
+// window on screen and a hidden target, alongside the windows; an app with
+// no window on screen is left.
+func TestMarkAllDirtyMarksTheAppsOfWindowsOnScreenThatHaveAHiddenTarget(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	adoptNew(t, s, arr, 42, "S1", full) // Example's window, on screen
+	other := arrangement.App{Bundle: "com.other", Name: "Other"}
+	recordApps(t, s, arr, t0,
+		arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(true)},
+		arrangement.AppDecision{Kind: arrangement.Adopt, Seen: arrangement.AppSeen{App: other, PID: 8}})
+	if got := appTarget(t, s); !got.Targeted || !got.Hidden {
+		t.Fatalf("before dirty: %+v, want Example's hidden target", got)
+	}
+	if _, err := s.MarkAllDirty(arr, session, t0.Add(time.Minute), "dirty", []uint32{42}); err != nil {
+		t.Fatal(err)
+	}
+	if got := appTarget(t, s); !got.Hidden || !got.Dirty || got.Progress != arrangement.Untried {
+		t.Fatalf("Example after dirty: %+v, want its hidden target, dirty with no restore tried", got)
+	}
+	if got, err := s.AppTarget(other); err != nil || got.Dirty {
+		t.Fatalf("Other, with no window on screen, after dirty: %+v, %v; want it clean", got, err)
 	}
 }

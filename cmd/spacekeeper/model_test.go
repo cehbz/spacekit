@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,14 +34,14 @@ func bareStore(t *testing.T) *store.Store {
 }
 
 // fixtureApps are the apps of the fixtures' windows.
-var fixtureApps = []store.App{
+var fixtureApps = []arrangement.App{
 	{Name: "A"}, {Bundle: "b.app", Name: "B"}, {Name: "C"}, {Bundle: "t.app", Name: "T"},
 	{Bundle: "com.google.Chrome", Name: "Google Chrome"}, {Bundle: "jp.naver.line.mac", Name: "LINE"},
 }
 
 // manage records two logins, before any the tests run, for each app: they
 // are managed.
-func manage(t *testing.T, st *store.Store, apps ...store.App) {
+func manage(t *testing.T, st *store.Store, apps ...arrangement.App) {
 	t.Helper()
 	for _, day := range []int{1, 2} {
 		if err := st.RecordLogin(time.Date(2026, 11, day, 7, 0, 0, 0, time.UTC), apps); err != nil {
@@ -111,7 +112,7 @@ func decisionsOf(t *testing.T, out *bus.Subscription, n int) []arrangement.Decis
 		select {
 		case e := <-out.C():
 			if tc, ok := e.(TargetChanged); ok {
-				ds = append(ds, tc.Decisions...)
+				ds = append(ds, tc.Windows...)
 			}
 		case <-deadline:
 			t.Fatalf("got %d of %d decisions", len(ds), n)
@@ -450,13 +451,13 @@ func TestModelHeldSystemReconcileSurvivesALaterHeldUserSettle(t *testing.T) {
 	b.Publish(event.ScreensWoke{Stamp: event.Now()})
 	tc := expectEvent(t, out, TargetChanged{}, 2*time.Second).(TargetChanged)
 	var two []arrangement.Kind
-	for _, d := range tc.Decisions {
+	for _, d := range tc.Windows {
 		if d.Seen.Binding == 2 {
 			two = append(two, d.Kind)
 		}
 	}
 	if len(two) != 2 || two[0] != arrangement.Dirty || two[1] != arrangement.Restore {
-		t.Fatalf("release after sleep: %+v, want dirty and restored for window 2", tc.Decisions)
+		t.Fatalf("release after sleep: %+v, want dirty and restored for window 2", tc.Windows)
 	}
 }
 
@@ -507,7 +508,7 @@ func TestModelLoginBindsByEvidenceAndRestores(t *testing.T) {
 		case e := <-out.C():
 			switch e := e.(type) {
 			case TargetChanged:
-				for _, d := range e.Decisions {
+				for _, d := range e.Windows {
 					kinds[d.Seen.Binding] = append(kinds[d.Seen.Binding], d.Kind)
 				}
 			case RestoreWanted:
@@ -562,8 +563,8 @@ func TestModelDisplayRunHoldsThenRestoresShownWindow(t *testing.T) {
 	expectNone(t, out, 100*time.Millisecond) // held by the display run
 	b.Publish(DisplayQuiet{Stamp: event.Now()})
 	tc := expectEvent(t, out, TargetChanged{}, 2*time.Second).(TargetChanged)
-	if ks := kindsOf(tc.Decisions); len(ks) != 2 || ks[0] != arrangement.Dirty || ks[1] != arrangement.Restore || tc.Decisions[1].Seen.Binding != 1 {
-		t.Fatalf("after a display run: %+v, want dirty and restored for window 1", tc.Decisions)
+	if ks := kindsOf(tc.Windows); len(ks) != 2 || ks[0] != arrangement.Dirty || ks[1] != arrangement.Restore || tc.Windows[1].Seen.Binding != 1 {
+		t.Fatalf("after a display run: %+v, want dirty and restored for window 1", tc.Windows)
 	}
 	pw := expectEvent(t, out, RestoreWanted{}, 2*time.Second).(RestoreWanted)
 	if len(pw.Decisions) != 1 || pw.Decisions[0].Seen.Binding != 1 {
@@ -801,8 +802,8 @@ func TestModelDisplaySettledRetriesAFailedRestore(t *testing.T) {
 	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
 	b.Publish(DisplayQuiet{Stamp: event.Now()}) // Current unchanged: window 2 still off target
 	tc := expectEvent(t, out, TargetChanged{}, 2*time.Second).(TargetChanged)
-	if len(tc.Decisions) != 1 || tc.Decisions[0].Kind != arrangement.Restore || tc.Decisions[0].Seen.Binding != 2 || !tc.Decisions[0].Resize {
-		t.Fatalf("display settled after a failed restore: %+v, want a restore resizing window 2", tc.Decisions)
+	if len(tc.Windows) != 1 || tc.Windows[0].Kind != arrangement.Restore || tc.Windows[0].Seen.Binding != 2 || !tc.Windows[0].Resize {
+		t.Fatalf("display settled after a failed restore: %+v, want a restore resizing window 2", tc.Windows)
 	}
 	pw := expectEvent(t, out, RestoreWanted{}, 2*time.Second).(RestoreWanted)
 	if len(pw.Decisions) != 1 || pw.Decisions[0].Seen.Binding != 2 {
@@ -825,8 +826,8 @@ func TestModelTickRestoresWindowsMarkedByTheDirtyCommand(t *testing.T) {
 	}
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	tc := expectEvent(t, out, TargetChanged{}, 2*time.Second).(TargetChanged)
-	if len(tc.Decisions) != 1 || tc.Decisions[0].Kind != arrangement.Restore || tc.Decisions[0].Seen.Binding != 2 || !tc.Decisions[0].Resize {
-		t.Fatalf("tick after the dirty command: %+v, want a restore of window 2 only", tc.Decisions)
+	if len(tc.Windows) != 1 || tc.Windows[0].Kind != arrangement.Restore || tc.Windows[0].Seen.Binding != 2 || !tc.Windows[0].Resize {
+		t.Fatalf("tick after the dirty command: %+v, want a restore of window 2 only", tc.Windows)
 	}
 	pw := expectEvent(t, out, RestoreWanted{}, 2*time.Second).(RestoreWanted)
 	if len(pw.Decisions) != 1 || pw.Decisions[0].Seen.Binding != 2 {
@@ -861,8 +862,8 @@ func TestModelRestoreOntoAGoneSpaceIsAFailedRestore(t *testing.T) {
 	}
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	tc := expectEvent(t, out, TargetChanged{}, 2*time.Second).(TargetChanged)
-	if len(tc.Decisions) != 1 || tc.Decisions[0].Kind != arrangement.Failed || tc.Decisions[0].Seen.Binding != 2 || tc.Decisions[0].Want.Space != "s2" {
-		t.Fatalf("tick with window 2's space gone: %+v, want a failed restore naming s2", tc.Decisions)
+	if len(tc.Windows) != 1 || tc.Windows[0].Kind != arrangement.Failed || tc.Windows[0].Seen.Binding != 2 || tc.Windows[0].Want.Space != "s2" {
+		t.Fatalf("tick with window 2's space gone: %+v, want a failed restore naming s2", tc.Windows)
 	}
 	expectNone(t, out, 100*time.Millisecond) // in particular no RestoreWanted
 	b.Publish(Tick{Stamp: event.Now(), N: 2})
@@ -944,7 +945,7 @@ func reconcileOf(t *testing.T, out *bus.Subscription, wid uint32) (ds []arrangem
 		case e := <-out.C():
 			switch e := e.(type) {
 			case TargetChanged:
-				for _, d := range e.Decisions {
+				for _, d := range e.Windows {
 					if d.Seen.Binding == wid {
 						ds = append(ds, d)
 					}
@@ -1191,7 +1192,7 @@ func untilRestore(t *testing.T, out *bus.Subscription) (map[uint32][]arrangement
 		case e := <-out.C():
 			switch e := e.(type) {
 			case TargetChanged:
-				for _, d := range e.Decisions {
+				for _, d := range e.Windows {
 					kinds[d.Seen.Binding] = append(kinds[d.Seen.Binding], d.Kind)
 				}
 			case RestoreWanted:
@@ -1708,7 +1709,7 @@ func TestModelFirstRunInALoginWithEarlierBindingsIsNotALogin(t *testing.T) {
 	arr := mustArr(t, st, "D1")
 	one, _ := st.WindowByBinding(day(7), 1)
 	a := twoWindows().windows[0]
-	seen := arrangement.Seen{Binding: 1, PID: a.OwnerPID, App: a.OwnerName, Title: a.Title,
+	seen := arrangement.Seen{Binding: 1, Name: a.OwnerName, PID: a.OwnerPID, Title: a.Title,
 		Placement: arrangement.Placement{Space: "s1", Frame: a.Frame}}
 	if err := st.Bind(arr, day(8), day(8).Add(time.Minute), "startup", []store.Bound{{Window: one, Seen: seen}}); err != nil {
 		t.Fatal(err)
@@ -1738,7 +1739,7 @@ func TestModelFirstRunInALoginWithEarlierBindingsIsNotALogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logins := map[store.App]int{}
+	logins := map[arrangement.App]int{}
 	for _, c := range before {
 		logins[c.App] = c.Logins
 	}
@@ -1944,7 +1945,7 @@ func notKept(t *testing.T, out *bus.Subscription, wid uint32, d time.Duration, a
 		case e := <-out.C():
 			switch e := e.(type) {
 			case TargetChanged:
-				for _, dc := range e.Decisions {
+				for _, dc := range e.Windows {
 					if dc.Seen.Binding == wid && dc.Kind != arrangement.Unkept {
 						t.Fatalf("after %s: decision %v for window %d, want it neither followed nor restored", after, dc.Kind, wid)
 					}
@@ -2210,5 +2211,686 @@ func TestModelAWindowOfUnknownKindBoundToAnUnmarkedRecordIsRestored(t *testing.T
 	}
 	if win, err := st.WindowByBinding(day(8), 13); err != nil || win != 0 {
 		t.Fatalf("new window 13 of unknown kind recorded as %d (%v), want no record", win, err)
+	}
+}
+
+// A and B are the fixtures' apps: A, with no bundle id, owns window 1 and B
+// window 2.
+var (
+	appA = arrangement.App{Name: "A"}
+	appB = arrangement.App{Bundle: "b.app", Name: "B"}
+)
+
+// running is app a running as pid.
+func running(a arrangement.App, pid int) arrangement.RunningApp {
+	return arrangement.RunningApp{App: a, PID: pid}
+}
+
+// withApps holds in Current p the running app of each of p's windows, hidden
+// for the pids given and shown otherwise.
+func withApps(p *snapshot, hidden ...int) *snapshot {
+	if p.apps == nil {
+		p.apps = map[int]arrangement.AppSeen{}
+	}
+	for _, w := range p.windows {
+		p.apps[w.OwnerPID] = arrangement.AppSeen{RunningApp: running(arrangement.App{Bundle: w.BundleID, Name: w.OwnerName}, w.OwnerPID)}
+	}
+	for _, pid := range hidden {
+		a := p.apps[pid]
+		a.Hidden = true
+		p.apps[pid] = a
+	}
+	return p
+}
+
+// holding holds in Current p each running app given, a window's or not.
+func holding(p *snapshot, apps ...arrangement.AppSeen) *snapshot {
+	if p.apps == nil {
+		p.apps = map[int]arrangement.AppSeen{}
+	}
+	for _, a := range apps {
+		p.apps[a.PID] = a
+	}
+	return p
+}
+
+// appChanged publishes Current p and running app r's AppChanged in the hidden
+// state p holds it in, as the screen does after a hide or show notification
+// or the app's launch.
+func appChanged(b *bus.Bus, p *snapshot, r arrangement.RunningApp) {
+	b.Publish(current(p))
+	b.Publish(AppChanged{Stamp: event.Now(), AppSeen: arrangement.AppSeen{RunningApp: r, Hidden: p.apps[r.PID].Hidden}})
+}
+
+// appModel runs a model on st for the login session begun at that day of
+// November 2026, on its own bus, with reconciliations timed by now.
+func appModel(t *testing.T, st *store.Store, day int, cfg config, now func() time.Time) (*bus.Bus, *bus.Subscription) {
+	b := bus.New()
+	out := b.Subscribe("t", TargetChanged{}, RestoreWanted{})
+	m := newModel(b, st, cfg)
+	m.session = func() time.Time { return time.Date(2026, 11, day, 7, 0, 0, 0, time.UTC) }
+	m.now = now
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go m.run(ctx)
+	return b, out
+}
+
+// collectApps collects the app decisions of TargetChanged events, by app
+// name, until n are seen.
+func collectApps(t *testing.T, out *bus.Subscription, n int) map[string][]arrangement.AppDecision {
+	t.Helper()
+	got := map[string][]arrangement.AppDecision{}
+	seen := 0
+	deadline := time.After(2 * time.Second)
+	for seen < n {
+		select {
+		case e := <-out.C():
+			if tc, ok := e.(TargetChanged); ok {
+				for _, d := range tc.Apps {
+					got[d.Seen.Name] = append(got[d.Seen.Name], d)
+					seen++
+				}
+			}
+		case <-deadline:
+			t.Fatalf("got %d of %d app decisions: %+v", seen, n, got)
+		}
+	}
+	return got
+}
+
+// appKinds are the kinds of ds.
+func appKinds(ds []arrangement.AppDecision) []arrangement.Kind {
+	out := make([]arrangement.Kind, len(ds))
+	for i, d := range ds {
+		out[i] = d.Kind
+	}
+	return out
+}
+
+// isKinds reports whether ds are of kinds want, in order.
+func isKinds(ds []arrangement.AppDecision, want ...arrangement.Kind) bool {
+	got := appKinds(ds)
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// untilAppRestore collects the app decisions by app name until a
+// RestoreWanted that carries an app arrives.
+func untilAppRestore(t *testing.T, out *bus.Subscription) (map[string][]arrangement.AppDecision, RestoreWanted) {
+	t.Helper()
+	got := map[string][]arrangement.AppDecision{}
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case e := <-out.C():
+			switch e := e.(type) {
+			case TargetChanged:
+				for _, d := range e.Apps {
+					got[d.Seen.Name] = append(got[d.Seen.Name], d)
+				}
+			case RestoreWanted:
+				if len(e.Apps) > 0 {
+					return got, e
+				}
+			}
+		case <-deadline:
+			t.Fatalf("no restore of an app; app decisions %+v", got)
+		}
+	}
+}
+
+// noAppChange fails if a decision about an app or a restore of an app
+// arrives within d.
+func noAppChange(t *testing.T, out *bus.Subscription, d time.Duration) {
+	t.Helper()
+	deadline := time.After(d)
+	for {
+		select {
+		case e := <-out.C():
+			switch e := e.(type) {
+			case TargetChanged:
+				if len(e.Apps) > 0 {
+					t.Fatalf("unexpected app decisions %+v", e.Apps)
+				}
+			case RestoreWanted:
+				if len(e.Apps) > 0 {
+					t.Fatalf("unexpected restore of apps %+v", e.Apps)
+				}
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// restoresB fails unless restore carries exactly B, running as pid, to be
+// restored to hidden target want.
+func restoresB(t *testing.T, restore RestoreWanted, pid int, want bool) {
+	t.Helper()
+	if len(restore.Apps) != 1 || restore.Apps[0].Kind != arrangement.Restore || restore.Apps[0].Seen.App != appB ||
+		restore.Apps[0].Seen.PID != pid || restore.Apps[0].Want != want {
+		t.Fatalf("restore of apps %+v, want B (pid %d) restored to hidden %v", restore.Apps, pid, want)
+	}
+}
+
+// appTargetOf is a's hidden target in st.
+func appTargetOf(t *testing.T, st *store.Store, a arrangement.App) arrangement.AppRecorded {
+	t.Helper()
+	r, err := st.AppTarget(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// again is twoWindows in a later login session: A back as pid 20 with window
+// 11, B as pid 21 with window 12, each where it was.
+func again() *snapshot {
+	p := twoWindows()
+	p.windows[0].ID, p.windows[0].OwnerPID = 11, 20
+	p.windows[1].ID, p.windows[1].OwnerPID = 12, 21
+	p.winSpace = map[uint32]uint64{11: 100, 12: 200}
+	p.all = []layout.ListedWindow{{ID: 11, OwnerName: "A", Title: "one"}, {ID: 12, OwnerName: "B", Title: "two"}}
+	return p
+}
+
+// launchedB is testPicture with window wid of B, launched as pid, where
+// window 2 was: s2 at 10,10 200x200.
+func launchedB(pid int, wid uint32) *snapshot {
+	p := testPicture()
+	p.windows = append(p.windows, layout.LiveWindow{ID: wid, OwnerPID: pid, OwnerName: "B", BundleID: "b.app", Title: "two", Frame: layout.Rect{X: 10, Y: 10, W: 200, H: 200}})
+	p.winSpace[wid] = 200
+	p.all = append(p.all, layout.ListedWindow{ID: wid, OwnerName: "B", Title: "two"})
+	return p
+}
+
+// launchB publishes B's launch as pid: the launch, B in Current with no
+// window yet, then its window wid where window 2 was, and that window's
+// settle.
+func launchB(b *bus.Bus, pid int, wid uint32, hidden bool) {
+	b.Publish(event.AppLaunched{Stamp: event.Now(), RunningApp: running(appB, pid)})
+	before := holding(withApps(testPicture()), arrangement.AppSeen{RunningApp: running(appB, pid), Hidden: hidden})
+	after := withApps(launchedB(pid, wid))
+	if hidden {
+		withApps(after, pid)
+	}
+	appChanged(b, before, running(appB, pid))
+	b.Publish(current(after))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: wid})
+}
+
+// loginRestoreOfB records B's hidden target, hidden, at login 7, then starts
+// login 8 with B reopened shown as pid 21, which restores B; it returns once
+// the restore is wanted.
+func loginRestoreOfB(t *testing.T, st *store.Store) (*bus.Bus, *bus.Subscription) {
+	t.Helper()
+	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
+	b1.Publish(current(withApps(twoWindows(), 11)))
+	collectApps(t, out1, 2)
+	b1.Close()
+	b, out := appModel(t, st, 8, defaultConfig(), time.Now)
+	b.Publish(current(withApps(again())))
+	got, restore := untilAppRestore(t, out)
+	if !isKinds(got["B"], arrangement.Dirty, arrangement.Restore) {
+		t.Fatalf("login 8, B reopened shown: %v, want dirty and restored", appKinds(got["B"]))
+	}
+	restoresB(t, restore, 21, true)
+	return b, out
+}
+
+// An app with no hidden target is adopted as it is.
+func TestModelStartupAdoptsEachAppsHiddenStateAsItIs(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(withApps(twoWindows(), 11)))
+	got := collectApps(t, out, 2)
+	if a := got["A"]; !isKinds(a, arrangement.Adopt) || a[0].Seen.Hidden {
+		t.Fatalf("A at startup: %+v, want adopted shown", a)
+	}
+	if bb := got["B"]; !isKinds(bb, arrangement.Adopt) || !bb[0].Seen.Hidden {
+		t.Fatalf("B at startup: %+v, want adopted hidden", bb)
+	}
+	if r := appTargetOf(t, st, appB); !r.Targeted || !r.Hidden {
+		t.Fatalf("B's hidden target %+v, want hidden", r)
+	}
+	if r := appTargetOf(t, st, appA); !r.Targeted || r.Hidden {
+		t.Fatalf("A's hidden target %+v, want shown", r)
+	}
+}
+
+// A user's hide moves the app's hidden target to hidden, and a show moves it
+// back; neither is restored.
+func TestModelAUsersHideMovesTheAppsHiddenTargetAndAShowMovesItBack(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(withApps(twoWindows())))
+	collectApps(t, out, 2)
+	appChanged(b, withApps(twoWindows(), 11), running(appB, 11))
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || !bb[0].Seen.Hidden {
+		t.Fatalf("after the user hid B: %+v, want B adopted hidden", bb)
+	}
+	if r := appTargetOf(t, st, appB); !r.Hidden {
+		t.Fatalf("B's hidden target %+v after the user hid it, want hidden", r)
+	}
+	appChanged(b, withApps(twoWindows()), running(appB, 11))
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || bb[0].Seen.Hidden {
+		t.Fatalf("after the user showed B: %+v, want B adopted shown", bb)
+	}
+	if r := appTargetOf(t, st, appB); r.Hidden {
+		t.Fatalf("B's hidden target %+v after the user showed it, want shown", r)
+	}
+	noAppChange(t, out, 200*time.Millisecond)
+}
+
+// At a login an app already running at the login's first reconciliation and
+// off its hidden target is restored; an app at its hidden target is left.
+func TestModelAtALoginAnAppRunningAtTheFirstReconciliationIsRestoredToItsHiddenTarget(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
+	b1.Publish(current(withApps(twoWindows())))
+	collectApps(t, out1, 2)
+	appChanged(b1, withApps(twoWindows(), 11), running(appB, 11)) // the user hides B
+	collectApps(t, out1, 1)
+	b1.Close()
+	b, out := appModel(t, st, 8, defaultConfig(), time.Now)
+	b.Publish(current(withApps(again()))) // macOS reopened B shown
+	got, restore := untilAppRestore(t, out)
+	if !isKinds(got["B"], arrangement.Dirty, arrangement.Restore) || len(got["A"]) != 0 {
+		t.Fatalf("login 8: A %v, B %v; want nothing for A and B dirty and restored", appKinds(got["A"]), appKinds(got["B"]))
+	}
+	restoresB(t, restore, 21, true)
+}
+
+// At a login an app opened within 5 minutes of the login's first
+// reconciliation is present at it, and is restored to its hidden target at
+// its first reconciliation with a window, whatever its launch did before.
+func TestModelAtALoginAnAppOpenedWithinFiveMinutesOfTheFirstReconciliationIsRestoredToItsHiddenTarget(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
+	b1.Publish(current(withApps(twoWindows(), 11)))
+	collectApps(t, out1, 2)
+	b1.Close()
+	clock := &testClock{at: time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)}
+	b, out := appModel(t, st, 8, defaultConfig(), clock.now)
+	b.Publish(current(withApps(testPicture()))) // B not open yet
+	clock.waitRead(t)
+	clock.advance(time.Minute)
+	launchB(b, 21, 12, false)
+	got, restore := untilAppRestore(t, out)
+	if !isKinds(got["B"], arrangement.Dirty, arrangement.Restore) {
+		t.Fatalf("B opened a minute into login 8: %v, want dirty and restored", appKinds(got["B"]))
+	}
+	restoresB(t, restore, 21, true)
+}
+
+// An app the user launches after the login's 5 minutes keeps the hidden state
+// it opens in, and its hidden target follows it.
+func TestModelAnAppLaunchedByTheUserAfterTheLoginKeepsItsStateAndItsTargetFollows(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
+	b, out := appModel(t, st, 7, defaultConfig(), clock.now)
+	b.Publish(current(withApps(twoWindows(), 11)))
+	collectApps(t, out, 2)
+	b.Publish(current(withApps(testPicture()))) // B quits
+	clock.advance(10 * time.Minute)
+	launchB(b, 21, 12, false)
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || bb[0].Seen.Hidden || bb[0].Seen.PID != 21 {
+		t.Fatalf("B launched shown by the user: %+v, want B (pid 21) adopted shown", bb)
+	}
+	noAppChange(t, out, 300*time.Millisecond)
+	if r := appTargetOf(t, st, appB); r.Hidden {
+		t.Fatalf("B's hidden target %+v, want shown", r)
+	}
+}
+
+// No user launches an app while the session is locked or its screens
+// asleep: an app launched then (WhatsApp relaunching itself about 10 s after
+// a lock or a screen sleep) is restored to its hidden target when the hold
+// ends.
+func TestModelAnAppLaunchedDuringAHoldIsRestoredToItsHiddenTargetWhenTheHoldEnds(t *testing.T) {
+	pending(t)
+	for _, c := range []struct {
+		name       string
+		begin, end event.Event
+	}{
+		{"locked", event.SessionLocked{Stamp: event.Now()}, event.SessionUnlocked{Stamp: event.Now()}},
+		{"screens asleep", event.ScreensSlept{Stamp: event.Now()}, event.ScreensWoke{Stamp: event.Now()}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := tempStore(t)
+			clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
+			b, out := appModel(t, st, 7, defaultConfig(), clock.now)
+			b.Publish(current(withApps(twoWindows(), 11)))
+			collectApps(t, out, 2)
+			clock.advance(10 * time.Minute)
+			b.Publish(c.begin)
+			b.Publish(current(withApps(testPicture()))) // B quits
+			launchB(b, 21, 12, false)                   // and relaunches itself, shown
+			noAppChange(t, out, 300*time.Millisecond)
+			b.Publish(c.end)
+			got, restore := untilAppRestore(t, out)
+			if !isKinds(got["B"], arrangement.Dirty, arrangement.Restore) {
+				t.Fatalf("B relaunched during the hold, at its end: %v, want dirty and restored", appKinds(got["B"]))
+			}
+			restoresB(t, restore, 21, true)
+		})
+	}
+}
+
+// A restore that does not take leaves the app's hidden target, and the app
+// dirty with the restore tried, which the tick does not restore again.
+func TestModelAFailedAppRestoreLeavesTheHiddenTarget(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := loginRestoreOfB(t, st)
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Failed) || !bb[0].Want {
+		t.Fatalf("after a restore that did not hide B: %+v, want a failed restore naming the hidden target", bb)
+	}
+	if r := appTargetOf(t, st, appB); !r.Hidden || !r.Dirty || r.Progress != arrangement.Attempted {
+		t.Fatalf("B's hidden target %+v, want hidden, dirty with the restore tried", r)
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 1}) // the tick restores only apps with no restore tried
+	noAppChange(t, out, 300*time.Millisecond)
+}
+
+// The agent's own hide, reported after its restore ended, brings the app to
+// its hidden target: clean, the target unmoved.
+func TestModelTheAgentsOwnHideReportedAfterTheRestoreEndsCleansTheApp(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := loginRestoreOfB(t, st)
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // the hide's report is late
+	collectApps(t, out, 1)                      // failed
+	appChanged(b, withApps(again(), 21), running(appB, 21))
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Clean) {
+		t.Fatalf("after the agent's hide of B was reported: %v, want clean", appKinds(bb))
+	}
+	if r := appTargetOf(t, st, appB); !r.Hidden || r.Dirty {
+		t.Fatalf("B's hidden target %+v, want hidden and clean", r)
+	}
+}
+
+// An app that shows itself after the agent hid it at a login is the user's,
+// however soon after the restore: a restore is no system cause for an app,
+// since the agent's own hide or show lands the app on its target.
+func TestModelAnAppShowingItselfAfterTheAgentHidItAtALoginIsTheUsers(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := loginRestoreOfB(t, st)
+	appChanged(b, withApps(again(), 21), running(appB, 21)) // the agent's hide, during the restore
+	b.Publish(RestoreEnded{Stamp: event.Now()})
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Clean) {
+		t.Fatalf("after the restore hid B: %v, want clean", appKinds(bb))
+	}
+	appChanged(b, withApps(again()), running(appB, 21)) // B shows itself
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || bb[0].Seen.Hidden {
+		t.Fatalf("after B showed itself: %+v, want B adopted shown", bb)
+	}
+	noAppChange(t, out, 200*time.Millisecond)
+}
+
+// An agent restart is not a login: an app's hidden state that differs from
+// its target at the restart changed for the user.
+func TestModelAnAgentRestartTreatsAnAppsHiddenStateDifferenceAsTheUsers(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
+	b1.Publish(current(withApps(twoWindows())))
+	collectApps(t, out1, 2)
+	b1.Close()
+	b, out := appModel(t, st, 7, defaultConfig(), time.Now)
+	b.Publish(current(withApps(twoWindows(), 11))) // B hidden while the agent was down
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || !bb[0].Seen.Hidden {
+		t.Fatalf("restart with B hidden: %+v, want B adopted hidden", bb)
+	}
+	noAppChange(t, out, 200*time.Millisecond)
+}
+
+// An unmanaged app's hidden state is never recorded or restored.
+func TestModelAnUnmanagedAppsHiddenStateIsNeverRecordedOrRestored(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	cfg := defaultConfig()
+	cfg.Unmanaged = []string{"b.app"}
+	b, out := appModel(t, st, 7, cfg, time.Now)
+	b.Publish(current(withApps(twoWindows(), 11)))
+	if got := collectApps(t, out, 1); len(got["A"]) != 1 || len(got["B"]) != 0 {
+		t.Fatalf("startup: %+v, want A's hidden state adopted and nothing for B", got)
+	}
+	appChanged(b, withApps(twoWindows()), running(appB, 11))
+	noAppChange(t, out, 300*time.Millisecond)
+	if r := appTargetOf(t, st, appB); r.Targeted {
+		t.Fatalf("listed B has hidden target %+v, want none", r)
+	}
+}
+
+// Undo of the change that moved an app's hidden target reverts the target
+// and marks the app dirty; the next tick restores the app.
+func TestModelUndoOfAnAppsHideRevertsItsTargetAndTheTickRestoresTheApp(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(withApps(twoWindows())))
+	collectApps(t, out, 2)
+	appChanged(b, withApps(twoWindows(), 11), running(appB, 11)) // the user hides B
+	collectApps(t, out, 1)
+	j, err := st.Journal(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.Undo(j[0].ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if r := appTargetOf(t, st, appB); r.Hidden || !r.Dirty || r.Progress != arrangement.Untried {
+		t.Fatalf("B's hidden target after undo %+v, want shown, dirty with no restore tried", r)
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	got, restore := untilAppRestore(t, out)
+	if !isKinds(got["B"], arrangement.Restore) {
+		t.Fatalf("tick after the undo: %v, want a restore of B", appKinds(got["B"]))
+	}
+	restoresB(t, restore, 11, false)
+}
+
+// A display change is no system cause for an app: a hide during one is the
+// user's.
+func TestModelAnAppHiddenDuringADisplayChangeIsTheUsers(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(withApps(twoWindows())))
+	collectApps(t, out, 2)
+	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+	appChanged(b, withApps(twoWindows(), 11), running(appB, 11))
+	b.Publish(DisplayQuiet{Stamp: event.Now()})
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || !bb[0].Seen.Hidden {
+		t.Fatalf("B hidden during a display change: %+v, want B adopted hidden", bb)
+	}
+	noAppChange(t, out, 200*time.Millisecond)
+}
+
+// A settled display change is a fresh cause: an app whose restore failed is
+// restored again, as a window is.
+func TestModelADisplaySettleRetriesAFailedAppRestore(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := loginRestoreOfB(t, st)
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
+	collectApps(t, out, 1)                      // failed
+	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+	b.Publish(DisplayQuiet{Stamp: event.Now()})
+	got, restore := untilAppRestore(t, out)
+	if !isKinds(got["B"], arrangement.Restore) {
+		t.Fatalf("display settled after B's failed restore: %v, want a restore", appKinds(got["B"]))
+	}
+	restoresB(t, restore, 21, true)
+}
+
+// A user's show of an app after its hide failed is the user's: the hidden
+// target follows it to shown and the app is clean, so a later display settle
+// does not hide it. Here the user hides and shows B while a display change
+// runs, so the settle compares B shown after a change to its hidden state.
+func TestModelAUsersShowAfterAFailedHideMovesTheHiddenTargetToShown(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := loginRestoreOfB(t, st)
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
+	collectApps(t, out, 1)                      // failed
+	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+	appChanged(b, withApps(again(), 21), running(appB, 21)) // the user hides B
+	appChanged(b, withApps(again()), running(appB, 21))     // and shows it
+	b.Publish(DisplayQuiet{Stamp: event.Now()})
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || bb[0].Seen.Hidden {
+		t.Fatalf("B shown by the user after its failed hide: %+v, want B adopted shown", bb)
+	}
+	if r := appTargetOf(t, st, appB); r.Hidden || r.Dirty {
+		t.Fatalf("B's hidden target %+v, want shown and clean", r)
+	}
+	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+	b.Publish(DisplayQuiet{Stamp: event.Now()})
+	noAppChange(t, out, 300*time.Millisecond)
+}
+
+// A launch during a hold is a system cause whatever an earlier restore did:
+// an app whose restore failed and which relaunches itself during a hold, a
+// new running app, is restored again when the hold ends.
+func TestModelAnAppWithAFailedRestoreRelaunchedDuringAHoldIsRestoredAgainWhenTheHoldEnds(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := loginRestoreOfB(t, st)
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
+	collectApps(t, out, 1)                      // failed
+	b.Publish(event.SessionLocked{Stamp: event.Now()})
+	gone := again() // B quits
+	gone.windows = gone.windows[:1]
+	gone.all = gone.all[:1]
+	delete(gone.winSpace, 12)
+	withApps(gone)
+	b.Publish(current(gone))
+	b.Publish(event.AppLaunched{Stamp: event.Now(), RunningApp: running(appB, 22)})
+	appChanged(b, holding(gone, arrangement.AppSeen{RunningApp: running(appB, 22)}), running(appB, 22)) // and relaunches itself, shown
+	back := again()
+	back.windows[1].ID, back.windows[1].OwnerPID = 13, 22
+	back.winSpace = map[uint32]uint64{11: 100, 13: 200}
+	back.all[1].ID = 13
+	b.Publish(current(withApps(back)))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 13})
+	noAppChange(t, out, 300*time.Millisecond)
+	b.Publish(event.SessionUnlocked{Stamp: event.Now()})
+	got, restore := untilAppRestore(t, out)
+	if !isKinds(got["B"], arrangement.Dirty, arrangement.Restore) {
+		t.Fatalf("B relaunched during the hold after its failed restore, at the hold's end: %v, want dirty and restored", appKinds(got["B"]))
+	}
+	restoresB(t, restore, 22, true)
+}
+
+// An app has one hidden target across arrangements: at a login on another
+// display set, an app off the target it took on the laptop alone is
+// restored.
+func TestModelAnAppsHiddenTargetHoldsAcrossArrangements(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
+	b1.Publish(current(withApps(twoWindows(), 11))) // the laptop alone: B hidden
+	collectApps(t, out1, 2)
+	b1.Close()
+	dual := again() // login 8 with D2 attached, B reopened shown
+	dual.spaces = append(dual.spaces, layout.SavedSpace{UUID: "s9", DisplayUUID: "D2"})
+	dual.displays = append(dual.displays, layout.CurrentDisplay{UUID: "D2", Spaces: []layout.CurrentSpace{{ID: 900, UUID: "s9"}}})
+	dual.idToKey[900] = "s9"
+	dual.current[900] = true
+	dual.currentOf["D2"] = 900
+	b, out := appModel(t, st, 8, defaultConfig(), time.Now)
+	b.Publish(current(withApps(dual)))
+	got, restore := untilAppRestore(t, out)
+	if !isKinds(got["B"], arrangement.Dirty, arrangement.Restore) {
+		t.Fatalf("login 8 on D1 and D2, B shown: %v, want dirty and restored", appKinds(got["B"]))
+	}
+	restoresB(t, restore, 21, true)
+}
+
+// Anki's launcher: a running app with no window, a second process of an app
+// whose other process owns its windows, never moves the app's hidden target,
+// which Reconcile takes from the running app whose windows it keeps.
+func TestModelAWindowlessRunningAppNeverMovesTheHiddenTarget(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	launcher := running(appB, 31)
+	hiddenLauncher := func() *snapshot {
+		return holding(withApps(twoWindows()), arrangement.AppSeen{RunningApp: launcher, Hidden: true})
+	}
+	b.Publish(current(hiddenLauncher()))
+	if bb := collectApps(t, out, 2)["B"]; !isKinds(bb, arrangement.Adopt) || bb[0].Seen.Hidden || bb[0].Seen.PID != 11 {
+		t.Fatalf("startup with B's launcher hidden: %+v, want B (pid 11) adopted shown", bb)
+	}
+	appChanged(b, holding(withApps(twoWindows()), arrangement.AppSeen{RunningApp: launcher}), launcher) // the launcher shown
+	appChanged(b, hiddenLauncher(), launcher)                                                           // and hidden again
+	noAppChange(t, out, 300*time.Millisecond)
+	if r := appTargetOf(t, st, appB); !r.Targeted || r.Hidden {
+		t.Fatalf("B's hidden target %+v, want shown", r)
+	}
+}
+
+// An app is compared only once Current holds the running app of its windows:
+// a window can be read before its app's launch reaches Current, and until
+// then the app's hidden state is unknown.
+func TestModelAnAppIsComparedOnlyOnceCurrentHoldsTheRunningAppOfItsWindows(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	b.Publish(current(holding(twoWindows(), arrangement.AppSeen{RunningApp: running(appA, 10)}))) // B's launch not in Current yet
+	if got := collectApps(t, out, 1); len(got["A"]) != 1 || len(got["B"]) != 0 {
+		t.Fatalf("startup with B's running app unknown: %+v, want A's hidden state adopted and nothing for B", got)
+	}
+	noAppChange(t, out, 200*time.Millisecond)
+	appChanged(b, withApps(twoWindows(), 11), running(appB, 11)) // B's launch, hidden
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || !bb[0].Seen.Hidden {
+		t.Fatalf("after B's launch reached Current: %+v, want B adopted hidden", bb)
+	}
+}
+
+// Two running apps of B that both own windows Reconcile keeps leave B's hidden
+// state ambiguous, so the agent reports a failure naming B and both pids and
+// compares nothing for B; the windows reconcile as usual and A is unaffected.
+func TestModelAnAppWithTwoRunningAppsOwningKeptWindowsIsReportedAndNotCompared(t *testing.T) {
+	pending(t)
+	_, u := captureFailures(t)
+	st := tempStore(t)
+	b, out := startModelWith(t, st, displayGrace)
+	p := twoWindows()
+	p.windows = append(p.windows, layout.LiveWindow{ID: 3, OwnerPID: 31, OwnerName: "B", BundleID: "b.app", Title: "three", Frame: layout.Rect{X: 20, Y: 20, W: 200, H: 200}})
+	p.winSpace[3] = 200
+	p.all = append(p.all, layout.ListedWindow{ID: 3, OwnerName: "B", Title: "three"})
+	b.Publish(current(withApps(p)))
+	if got := collectApps(t, out, 1); len(got["A"]) != 1 || len(got["B"]) != 0 {
+		t.Fatalf("startup with two running apps of B owning windows: %+v, want A's hidden state adopted and nothing for B", got)
+	}
+	noAppChange(t, out, 300*time.Millisecond)
+	var reported bool
+	for _, f := range u.failures() {
+		if l := f.String(); strings.Contains(l, "B") && strings.Contains(l, "11") && strings.Contains(l, "31") {
+			reported = true
+		}
+	}
+	if !reported {
+		t.Fatalf("failures %+v, want one naming B and its pids 11 and 31", u.failures())
+	}
+	if r := appTargetOf(t, st, appB); r.Targeted {
+		t.Fatalf("B's hidden target %+v, want none", r)
 	}
 }

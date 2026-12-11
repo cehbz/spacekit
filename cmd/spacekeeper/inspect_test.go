@@ -105,3 +105,22 @@ func TestInspectShowsTheFullscreenForm(t *testing.T) {
 		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(lines, "\n"))
 	}
 }
+
+// inspect marks each window of a running app Current holds hidden, and no
+// other.
+func TestInspectMarksEachWindowOfAHiddenApp(t *testing.T) {
+	pending(t)
+	p := testPicture()
+	p.windows = []layout.LiveWindow{
+		{ID: 1, OwnerPID: 99990, OwnerName: "Anki", BundleID: "net.ankiweb.dtop", Title: "User 1 - Anki", Frame: layout.Rect{W: 100, H: 100}},
+		{ID: 2, OwnerPID: 99991, OwnerName: "iTerm", Title: "zsh", Frame: layout.Rect{W: 100, H: 100}},
+	}
+	p.winSpace[2] = 100
+	withApps(p, 99990)
+	if got := inspectLine(p, p.windows[0]); !strings.HasSuffix(got, " hidden") {
+		t.Fatalf("hidden Anki's window: %q, want it marked hidden", got)
+	}
+	if got := inspectLine(p, p.windows[1]); strings.Contains(got, "hidden") {
+		t.Fatalf("shown iTerm's window: %q, want no hidden mark", got)
+	}
+}

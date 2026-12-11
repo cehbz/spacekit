@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cehbz/spacekit/internal/arrangement"
 	"github.com/cehbz/spacekit/internal/event"
 )
 
@@ -32,7 +33,7 @@ func TestKindsMatchObjCEnum(t *testing.T) {
 		t.Fatalf("sysevents.m enum:\n%v\nwant:\n%v", got, kindNames)
 	}
 	for i := range kindNames {
-		if typed(i, event.Stamp{}, "", 0, 0, 0, 0) == nil {
+		if typed(i, event.Stamp{}, 0, 0, 0, 0) == nil && appTyped(i, event.Stamp{}, arrangement.RunningApp{}) == nil {
 			t.Errorf("kind %s (%d) produces no event", kindNames[i], i)
 		}
 	}
@@ -45,7 +46,6 @@ func TestTypedPayloads(t *testing.T) {
 		kind int
 		want event.Event
 	}{
-		{kAppLaunched, event.AppLaunched{Stamp: s, Name: "Finder"}},
 		{kDisplayReconfigured, event.DisplayReconfigured{Stamp: s, Display: 1, Flags: 2}},
 		{kSpaceChanged, event.SpaceSwitched{Stamp: s}},
 		{kSpaceSwitched, event.SpaceSwitched{Stamp: s}},
@@ -55,7 +55,7 @@ func TestTypedPayloads(t *testing.T) {
 		{kOverviewEnded, event.OverviewEnded{Stamp: s}},
 	}
 	for _, c := range cases {
-		got := typed(c.kind, s, "Finder", 1, 2, 7, 9)
+		got := typed(c.kind, s, 1, 2, 7, 9)
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("typed(%d) = %#v, want %#v", c.kind, got, c.want)
 		}
@@ -93,5 +93,45 @@ func TestObserveDockErr(t *testing.T) {
 	}
 	if err := observeDockErr(2); err == nil || !strings.Contains(err.Error(), "2") {
 		t.Fatalf("2 = %v, want the count", err)
+	}
+}
+
+// anki is the running app the app notifications below name.
+var anki = arrangement.RunningApp{Bundle: "net.ankiweb.dtop", Name: "Anki", PID: 501}
+
+// An app's launch, hide, show and termination each carry the running app the
+// notification names: its process id, bundle id and name.
+func TestAppNotificationsCarryTheRunningApp(t *testing.T) {
+	pending(t)
+	s := event.Stamp{At: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
+	cases := []struct {
+		kind int
+		want event.Event
+	}{
+		{kAppLaunched, event.AppLaunched{Stamp: s, RunningApp: anki}},
+		{kAppHidden, event.AppHidden{Stamp: s, RunningApp: anki}},
+		{kAppShown, event.AppShown{Stamp: s, RunningApp: anki}},
+		{kAppTerminated, event.AppTerminated{Stamp: s, RunningApp: anki}},
+	}
+	for _, c := range cases {
+		if got := appTyped(c.kind, s, anki); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("appTyped(%s) = %#v, want %#v", kindNames[c.kind], got, c.want)
+		}
+	}
+}
+
+// A termination notification reaches the sink as AppTerminated, naming the
+// running app that ended.
+func TestATerminationReachesTheSinkAsAppTerminatedWithItsRunningApp(t *testing.T) {
+	pending(t)
+	var got []event.Event
+	setSink(func(e event.Event) { got = append(got, e) })
+	defer setSink(nil)
+	emitApp(kAppTerminated, anki)
+	if len(got) != 1 {
+		t.Fatalf("sink got %+v, want one event", got)
+	}
+	if e, ok := got[0].(event.AppTerminated); !ok || e.RunningApp != anki {
+		t.Fatalf("sink got %#v, want AppTerminated of %+v", got[0], anki)
 	}
 }

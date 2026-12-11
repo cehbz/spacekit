@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/cehbz/spacekit/internal/arrangement"
 	"github.com/cehbz/spacekit/internal/event"
 	"github.com/cehbz/spacekit/internal/layout"
 	"github.com/cehbz/spacekit/internal/skylight"
@@ -188,6 +189,9 @@ type snapshot struct {
 	// kinds maps a window to its settled kind: the latest standard or not
 	// standard two consecutive checks of it agreed on (DESIGN.md, Current).
 	kinds map[uint32]windowKind
+	// apps holds each running app with its hidden state, by pid
+	// (DESIGN.md, Current).
+	apps map[int]arrangement.AppSeen
 }
 
 // windowKind is what a window is by its app's Accessibility list: standard

@@ -25,7 +25,7 @@ func TestFirstReconcileOfLogin(t *testing.T) {
 	if !first(s, session) {
 		t.Fatal("empty store: want the first reconciliation of the login")
 	}
-	if err := s.RecordLogin(session, []App{{Name: "term"}}); err != nil {
+	if err := s.RecordLogin(session, []arrangement.App{{Name: "term"}}); err != nil {
 		t.Fatal(err)
 	}
 	if first(s, session) {
@@ -36,7 +36,7 @@ func TestFirstReconcileOfLogin(t *testing.T) {
 		t.Fatal("another login session: want the first reconciliation")
 	}
 	arr := arrangementWith(t, s, "D1", "s1")
-	if err := s.Apply(arr, later, t0, "look", []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(1, "s1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: later, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: seen(1, "s1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	if first(s, later) {
@@ -106,7 +106,7 @@ func TestOpenSeedsAppLoginsFromBindingHistory(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("app_login = %v, want %v: A at both logins, B 4 minutes into login 1, C never", got, want)
 	}
-	if m, err := s.Managed(App{Bundle: "a.app", Name: "A"}); err != nil || !m {
+	if m, err := s.Managed(arrangement.App{Bundle: "a.app", Name: "A"}); err != nil || !m {
 		t.Fatalf("Managed(A) = %v, %v; want managed", m, err)
 	}
 }
@@ -121,8 +121,7 @@ func TestAMarkedRecordIsNeverDirtyAndItsChangeOutlivesPrune(t *testing.T) {
 	if _, err := s.MarkAllDirty(arr, session, t0, "dirty", []uint32{42}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(arr, session, t0, "window settled",
-		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "window settled", Windows: []arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM dirty WHERE window_id = ?`, r.Window); n != 0 {
@@ -154,8 +153,7 @@ func TestMarkAllDirtyLeavesAMarkedRecordClean(t *testing.T) {
 	arr := arrangementWith(t, s, "D1", "S1")
 	r := adoptNew(t, s, arr, 42, "S1", full)
 	adoptNew(t, s, arr, 43, "S1", half)
-	if err := s.Apply(arr, session, t0, "window settled",
-		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "window settled", Windows: []arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}}); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.MarkAllDirty(arr, session, t0, "dirty", []uint32{42, 43})
@@ -176,13 +174,11 @@ func TestUndoOfAPlacementChangeLeavesAMarkedRecordUndirty(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	r := adoptNew(t, s, arr, 42, "S1", full)
-	if err := s.Apply(arr, session, t0.Add(time.Minute), "look",
-		[]arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(time.Minute), Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Window: r.Window, Seen: seen(42, "S2", half)}}}); err != nil {
 		t.Fatal(err)
 	}
 	moved := int64(count(t, s, `SELECT MAX(id) FROM change`))
-	if err := s.Apply(arr, session, t0.Add(2*time.Minute), "window settled",
-		[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S2", half)}}); err != nil {
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0.Add(2 * time.Minute), Cause: "window settled", Windows: []arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S2", half)}}}); err != nil {
 		t.Fatal(err)
 	}
 	if reverted, _, err := s.Undo(moved, t0.Add(3*time.Minute)); err != nil || reverted != 1 {
@@ -201,8 +197,7 @@ func TestUndoOfASupersededMarkLeavesTheMark(t *testing.T) {
 	r := adoptNew(t, s, arr, 42, "S1", full)
 	mark := func(at time.Time) int64 {
 		t.Helper()
-		if err := s.Apply(arr, session, at, "window settled",
-			[]arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}); err != nil {
+		if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: at, Cause: "window settled", Windows: []arrangement.Decision{{Kind: arrangement.Unkept, Window: r.Window, Seen: seen(42, "S1", full)}}}); err != nil {
 			t.Fatal(err)
 		}
 		return int64(count(t, s, `SELECT MAX(id) FROM change`))

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/cehbz/spacekit/internal/arrangement"
 	"github.com/cehbz/spacekit/internal/bus"
 	"github.com/cehbz/spacekit/internal/event"
 	"github.com/cehbz/spacekit/internal/layout"
@@ -97,6 +99,14 @@ func (f *fakeReader) axList(pid int) (map[uint32]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// appHidden answers from the session's picture: a running app is hidden while
+// the picture holds it hidden.
+func (f *fakeReader) appHidden(pid int) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pic.apps[pid].Hidden, nil
 }
 
 // standardSubrole is the subrole of a standard window.
@@ -1083,4 +1093,205 @@ func TestScreenALostAccessibilityGrantIsOneFailureAndChangesNoKind(t *testing.T)
 	if got := u.failures(); len(got) != 1 {
 		t.Fatalf("three reads without the Accessibility grant reported %d failures %v, want one", len(got), got)
 	}
+}
+
+// appIs fails unless e, the event that follows Current, is running app r's
+// AppChanged with hidden state hidden.
+func appIs(t *testing.T, e event.Event, r arrangement.RunningApp, hidden bool, after string) {
+	t.Helper()
+	c, ok := e.(AppChanged)
+	if !ok || c.RunningApp != r || c.Hidden != hidden {
+		t.Fatalf("after %s: %#v, want %+v's AppChanged with hidden %v", after, e, r, hidden)
+	}
+}
+
+// launcherB is a second running app of B with no window, as Anki's launcher
+// is.
+var launcherB = arrangement.AppSeen{RunningApp: running(appB, 31)}
+
+// A hide notification makes the running app hidden in Current and a show
+// notification shows it again; each change is published as AppChanged after
+// the Current that carries it.
+func TestScreenAHideNotificationHidesTheAppInCurrentAndAShowNotificationShowsIt(t *testing.T) {
+	pending(t)
+	r := &fakeReader{pic: withApps(testPicture())}
+	b, _, out := startScreen(t, r, CurrentChanged{}, AppChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	b.Publish(event.AppHidden{Stamp: event.Now(), RunningApp: running(appA, 10)})
+	if c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current; !c.apps[10].Hidden {
+		t.Fatal("after A's hide notification Current holds A shown")
+	}
+	appIs(t, expectEvent(t, out, AppChanged{}, time.Second), running(appA, 10), true, "A's hide notification")
+	b.Publish(event.AppShown{Stamp: event.Now(), RunningApp: running(appA, 10)})
+	if c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current; c.apps[10].Hidden {
+		t.Fatal("after A's show notification Current holds A hidden")
+	}
+	appIs(t, expectEvent(t, out, AppChanged{}, time.Second), running(appA, 10), false, "A's show notification")
+}
+
+// The seed read gives Current each running app with its hidden state, one
+// with no window included.
+func TestScreenStartupSeedsEachRunningAppAndItsHiddenStateFromTheRead(t *testing.T) {
+	pending(t)
+	p := holding(withApps(twoWindows(), 11), launcherB)
+	r := &fakeReader{pic: p}
+	_, _, out := startScreen(t, r, CurrentChanged{})
+	c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+	want := map[int]arrangement.AppSeen{
+		10: {RunningApp: running(appA, 10)},
+		11: {RunningApp: running(appB, 11), Hidden: true},
+		31: launcherB,
+	}
+	if !reflect.DeepEqual(c.apps, want) {
+		t.Fatalf("seeded Current holds running apps %+v, want %+v", c.apps, want)
+	}
+}
+
+// An app's launch adds its running app to Current with its hidden state read
+// from the app, and the arrival is published as AppChanged, hidden or shown:
+// an app can launch hidden (a login item set to hide), and one launched
+// shown is reconciled as one that changed.
+func TestScreenAnAppsLaunchSeedsItsHiddenStateAndPublishesIt(t *testing.T) {
+	pending(t)
+	r := &fakeReader{pic: withApps(testPicture())}
+	b, _, out := startScreen(t, r, CurrentChanged{}, AppChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	appC, appD := running(arrangement.App{Bundle: "c.app", Name: "C"}, 12), running(arrangement.App{Bundle: "d.app", Name: "D"}, 13)
+	r.editPic(func(p *snapshot) { holding(p, arrangement.AppSeen{RunningApp: appC, Hidden: true}) })
+	b.Publish(event.AppLaunched{Stamp: event.Now(), RunningApp: appC})
+	if c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current; c.apps[12] != (arrangement.AppSeen{RunningApp: appC, Hidden: true}) {
+		t.Fatalf("after C launched hidden Current holds %+v, want C hidden", c.apps[12])
+	}
+	appIs(t, expectEvent(t, out, AppChanged{}, time.Second), appC, true, "C's launch, hidden")
+	b.Publish(event.AppLaunched{Stamp: event.Now(), RunningApp: appD})
+	if c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current; c.apps[13] != (arrangement.AppSeen{RunningApp: appD}) {
+		t.Fatalf("after D launched shown Current holds %+v, want D shown", c.apps[13])
+	}
+	appIs(t, expectEvent(t, out, AppChanged{}, time.Second), appD, false, "D's launch, shown")
+}
+
+// A running app's termination takes it out of Current, and with it its hidden
+// state; a termination of a process Current does not hold changes nothing.
+func TestScreenATerminatedRunningAppLeavesCurrent(t *testing.T) {
+	pending(t)
+	r := &fakeReader{pic: holding(withApps(twoWindows(), 11), launcherB)}
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	b.Publish(event.AppTerminated{Stamp: event.Now(), RunningApp: running(arrangement.App{Name: "Z"}, 99)})
+	expectNone(t, out, 200*time.Millisecond)
+	b.Publish(event.AppTerminated{Stamp: event.Now(), RunningApp: launcherB.RunningApp})
+	c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+	if _, held := c.apps[31]; held || len(c.apps) != 2 {
+		t.Fatalf("after B's launcher terminated Current holds %+v, want A and B's windowed process only", c.apps)
+	}
+}
+
+// Validation reads each running app's hidden state: a difference is
+// published at once and taken into Current only when the next full read
+// agrees on it.
+func TestScreenValidationAdoptsAHiddenStateDifferenceOnlyWhenTwoConsecutiveReadsAgree(t *testing.T) {
+	pending(t)
+	r := &fakeReader{pic: withApps(testPicture())}
+	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{}, AppChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second)
+	settleOne(t, b, r, out) // the validations below settle nothing new
+	// A is hidden with no notification.
+	r.editPic(func(p *snapshot) { withApps(p, 10) })
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	d := expectEvent(t, out, Difference{}, time.Second).(Difference)
+	if !strings.Contains(d.Text, "A") || !strings.Contains(d.Text, "hidden") {
+		t.Fatalf("difference %q, want it to name A as hidden", d.Text)
+	}
+	expectNone(t, out, 200*time.Millisecond)
+	if sc.pic.apps[10].Hidden {
+		t.Fatal("Current took A's hidden state from one read")
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 2})
+	expectEvent(t, out, Difference{}, time.Second)
+	if c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current; !c.apps[10].Hidden {
+		t.Fatal("after two reads agreeing A is hidden Current holds A shown")
+	}
+	appIs(t, expectEvent(t, out, AppChanged{}, time.Second), running(appA, 10), true, "two reads agreeing A is hidden")
+}
+
+// A running app the full read no longer lists, its termination missed, is
+// dropped from Current only when two consecutive reads agree, as a window
+// is.
+func TestScreenValidationDropsARunningAppTheReadNoLongerListsOnlyWhenTwoConsecutiveReadsAgree(t *testing.T) {
+	pending(t)
+	r := &fakeReader{pic: holding(withApps(testPicture()), launcherB)}
+	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{})
+	expectEvent(t, out, CurrentChanged{}, time.Second)
+	settleOne(t, b, r, out)
+	r.editPic(func(p *snapshot) { delete(p.apps, 31) }) // B's launcher ended unseen
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	if d := expectEvent(t, out, Difference{}, time.Second).(Difference); !strings.Contains(d.Text, "B") {
+		t.Fatalf("difference %q, want it to name B", d.Text)
+	}
+	expectNone(t, out, 200*time.Millisecond)
+	if _, held := sc.pic.apps[31]; !held {
+		t.Fatal("Current dropped B's launcher on one read")
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 2})
+	expectEvent(t, out, Difference{}, time.Second)
+	if c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current; len(c.apps) != 1 {
+		t.Fatalf("after two reads without B's launcher Current holds %+v, want A only", c.apps)
+	}
+}
+
+// A running app the full read lists that Current lacks, its launch missed,
+// is taken into Current only when two consecutive reads agree, and its
+// arrival is published as AppChanged, as a launch's is.
+func TestScreenValidationAddsARunningAppTheReadListsOnlyWhenTwoConsecutiveReadsAgree(t *testing.T) {
+	pending(t)
+	r := &fakeReader{pic: withApps(testPicture())}
+	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{}, AppChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second)
+	settleOne(t, b, r, out)
+	r.editPic(func(p *snapshot) { holding(p, launcherB) }) // B's launcher started unseen
+	b.Publish(Tick{Stamp: event.Now(), N: 1})
+	if d := expectEvent(t, out, Difference{}, time.Second).(Difference); !strings.Contains(d.Text, "B") {
+		t.Fatalf("difference %q, want it to name B", d.Text)
+	}
+	expectNone(t, out, 200*time.Millisecond)
+	if _, held := sc.pic.apps[31]; held {
+		t.Fatal("Current took B's launcher from one read")
+	}
+	b.Publish(Tick{Stamp: event.Now(), N: 2})
+	expectEvent(t, out, Difference{}, time.Second)
+	if c := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current; c.apps[31] != launcherB {
+		t.Fatalf("after two reads listing B's launcher Current holds %+v, want it shown", c.apps)
+	}
+	appIs(t, expectEvent(t, out, AppChanged{}, time.Second), launcherB.RunningApp, false, "two reads listing B's launcher")
+}
+
+// Anki: a hidden app lists its standard window to Accessibility as
+// AXDialog. While Current holds the window's running app hidden its windows
+// check unknown, so the settled kind stays standard and no KindSettled is
+// published; once the app is shown its windows are checked again.
+func TestScreenAWindowOfAHiddenAppChecksUnknownAndKeepsItsSettledKind(t *testing.T) {
+	pending(t)
+	r := kindReader()
+	withApps(r.pic)
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	settles := b.Subscribe("kinds", KindSettled{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsOneStandard, nil)
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "two reads listing it as AXStandardWindow")
+	expectEvent(t, settles, KindSettled{}, time.Second)
+	// Window 3, which that list omits while listing window 1, settles not
+	// standard in the same reads.
+	if k := expectEvent(t, settles, KindSettled{}, time.Second).(KindSettled); k.Window != 3 || k.Standard {
+		t.Fatalf("second kind settled %+v, want window 3 not standard", k)
+	}
+	r.editPic(func(p *snapshot) { withApps(p, 10) })
+	b.Publish(event.AppHidden{Stamp: event.Now(), RunningApp: running(appA, 10)})
+	dialogs := map[uint32]string{1: "AXDialog", 3: "AXDialog"}
+	readKind(t, b, r, out, dialogs, nil)
+	wantKind(t, readKind(t, b, r, out, dialogs, nil), kindStandard, "two reads listing it as AXDialog while A is hidden")
+	expectNone(t, settles, 200*time.Millisecond)
+	r.editPic(func(p *snapshot) { withApps(p) })
+	b.Publish(event.AppShown{Stamp: event.Now(), RunningApp: running(appA, 10)})
+	readKind(t, b, r, out, listsOneFloating, nil)
+	wantKind(t, readKind(t, b, r, out, listsOneFloating, nil), kindNotStandard, "two reads listing it as AXFloatingWindow once A is shown")
 }

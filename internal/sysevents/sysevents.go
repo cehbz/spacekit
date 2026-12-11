@@ -1,6 +1,7 @@
 // Package sysevents turns the macOS notifications the agent acts on into
 // typed events handed to one sink, on the main thread: NSWorkspace's app
-// launches, sleep and wake, space changes and power-off; loginwindow's lock
+// launches, hides, shows and terminations, each carrying the running app,
+// sleep and wake, space changes and power-off; loginwindow's lock
 // and unlock; display reconfiguration; the window server's own window and
 // space notifications; and the Dock's overview notifications. Delivery
 // needs the AppKit event loop on the main OS thread (see sysevents.m): call
@@ -26,6 +27,7 @@ import (
 	"runtime/cgo"
 	"sync"
 
+	"github.com/cehbz/spacekit/internal/arrangement"
 	"github.com/cehbz/spacekit/internal/event"
 )
 
@@ -52,6 +54,9 @@ const (
 	kWindowDestroyed
 	kOverviewShown
 	kOverviewEnded
+	kAppHidden
+	kAppShown
+	kAppTerminated
 )
 
 var kindNames = []string{
@@ -59,13 +64,30 @@ var kindNames = []string{
 	"kSystemWillSleep", "kSystemWake", "kSpaceChanged", "kWillPowerOff", "kSessionUnlocked", "kSessionLocked",
 	"kWindowAttached", "kWindowDetached", "kSpaceCreated", "kSpaceDestroyed", "kSpaceSwitched",
 	"kWindowMoved", "kWindowResized", "kWindowDestroyed", "kOverviewShown", "kOverviewEnded",
+	"kAppHidden", "kAppShown", "kAppTerminated",
 }
 
-// typed builds the event for a kind and its payload; nil for an unknown kind.
-func typed(kind int, s event.Stamp, name string, display, flags, window uint32, space uint64) event.Event {
+// appTyped builds the event for an app notification's kind and the running
+// app it names; nil for a kind that is not an app's.
+func appTyped(kind int, s event.Stamp, a arrangement.RunningApp) event.Event {
+	named := arrangement.RunningApp{Name: a.Name}
 	switch kind {
 	case kAppLaunched:
-		return event.AppLaunched{Stamp: s, Name: name}
+		return event.AppLaunched{Stamp: s, RunningApp: named}
+	case kAppHidden:
+		return event.AppHidden{Stamp: s, RunningApp: named}
+	case kAppShown:
+		return event.AppShown{Stamp: s, RunningApp: named}
+	case kAppTerminated:
+		return event.AppTerminated{Stamp: s, RunningApp: named}
+	}
+	return nil
+}
+
+// typed builds the event for a window-server or system notification's kind
+// and its payload; nil for a kind that is not one.
+func typed(kind int, s event.Stamp, display, flags, window uint32, space uint64) event.Event {
+	switch kind {
 	case kDisplayReconfigured:
 		return event.DisplayReconfigured{Stamp: s, Display: display, Flags: flags}
 	case kScreensSleep:
@@ -127,8 +149,21 @@ func emit(e event.Event) {
 }
 
 //export syseventsEmit
-func syseventsEmit(kind C.int, name *C.char, display C.uint32_t, flags C.uint32_t, window C.uint32_t, space C.uint64_t) {
-	if e := typed(int(kind), event.Now(), C.GoString(name), uint32(display), uint32(flags), uint32(window), uint64(space)); e != nil {
+func syseventsEmit(kind C.int, display C.uint32_t, flags C.uint32_t, window C.uint32_t, space C.uint64_t) {
+	if e := typed(int(kind), event.Now(), uint32(display), uint32(flags), uint32(window), uint64(space)); e != nil {
+		emit(e)
+	}
+}
+
+//export syseventsEmitApp
+func syseventsEmitApp(kind C.int, pid C.int, bundle *C.char, name *C.char) {
+	emitApp(int(kind), arrangement.RunningApp{Bundle: C.GoString(bundle), Name: C.GoString(name), PID: int(pid)})
+}
+
+// emitApp hands the sink the event for an app notification's kind and the
+// running app it names.
+func emitApp(kind int, a arrangement.RunningApp) {
+	if e := appTyped(kind, event.Now(), a); e != nil {
 		emit(e)
 	}
 }

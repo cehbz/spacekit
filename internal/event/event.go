@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/cehbz/spacekit/internal/arrangement"
 )
 
 // Event is anything that happened at a time.
@@ -89,10 +91,28 @@ type (
 	SessionLocked   struct{ Stamp }
 	SessionUnlocked struct{ Stamp }
 	PoweringOff     struct{ Stamp } // logout, restart or shutdown requested
-	AppLaunched     struct {
+	OverviewShown   struct{ Stamp } // Mission Control or App Exposé
+	OverviewEnded   struct{ Stamp }
+)
+
+// What the system says of a running app: its launch, its hide and show as a
+// whole (the workspace's did-hide and did-unhide notifications), and its
+// termination.
+type (
+	AppLaunched struct {
 		Stamp
-		Name string
+		arrangement.RunningApp
 	}
-	OverviewShown struct{ Stamp } // Mission Control or App Exposé
-	OverviewEnded struct{ Stamp }
+	AppHidden struct {
+		Stamp
+		arrangement.RunningApp
+	}
+	AppShown struct {
+		Stamp
+		arrangement.RunningApp
+	}
+	AppTerminated struct {
+		Stamp
+		arrangement.RunningApp
+	}
 )
