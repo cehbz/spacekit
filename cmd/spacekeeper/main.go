@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -290,8 +291,8 @@ func liveVisibleFrame(uuid string) (layout.Rect, error) {
 	return layout.Rect{X: x, Y: y, W: w, H: h}, err
 }
 
-// readAll is the full read: every space, and every window with the space it
-// is on and its frame.
+// readAll is the full read: every space, every window with the space it is
+// on and its frame, and every running app with its hidden state.
 func readAll() (*snapshot, error) {
 	displays, err := skylight.ManagedDisplaySpaces()
 	if err != nil {
@@ -375,6 +376,14 @@ func readAll() (*snapshot, error) {
 			Frame:     frame,
 		})
 	}
+	apps, err := skylight.RunningApps()
+	if err != nil {
+		return nil, err
+	}
+	s.apps = make(map[int]arrangement.AppSeen, len(apps))
+	for _, a := range apps {
+		s.apps[a.PID] = arrangement.AppSeen{RunningApp: arrangement.RunningApp{App: arrangement.App{Bundle: a.Bundle, Name: a.Name}, PID: a.PID}, Hidden: a.Hidden}
+	}
 	return s, nil
 }
 
@@ -444,6 +453,9 @@ func (s *snapshot) settledTitle(wid uint32) string { return s.settled[wid] }
 // settledKind is the window's settled kind, kindUnknown while none is.
 func (s *snapshot) settledKind(wid uint32) windowKind { return s.kinds[wid] }
 
+// hiddenApp reports whether the snapshot holds the running app pid hidden.
+func (s *snapshot) hiddenApp(pid int) bool { return s.apps[pid].Hidden }
+
 // spaceOf is the space a window is on: its user space, or the fullscreen
 // space it lives in; false while it is on neither (in transit).
 func (s *snapshot) spaceOf(wid uint32) (uint64, bool) {
@@ -471,6 +483,7 @@ func (s *snapshot) clone() *snapshot {
 		order:     make(map[string][]uint64, len(s.order)),
 		settled:   make(map[uint32]string, len(s.settled)),
 		kinds:     make(map[uint32]windowKind, len(s.kinds)),
+		apps:      maps.Clone(s.apps),
 	}
 	for k, v := range s.settled {
 		c.settled[k] = v

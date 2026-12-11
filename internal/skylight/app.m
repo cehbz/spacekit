@@ -1,0 +1,31 @@
+#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+
+// The running apps that may own windows, those whose activation policy is
+// not prohibited, each with its pid, bundle id, name and hidden state, as an
+// XML plist; NULL when it cannot be encoded. Public AppKit API.
+CFDataRef sk_running_apps(void) {
+	@autoreleasepool {
+		NSMutableArray *out = [NSMutableArray array];
+		for (NSRunningApplication *a in [[NSWorkspace sharedWorkspace] runningApplications]) {
+			if (a.activationPolicy == NSApplicationActivationPolicyProhibited) continue;
+			[out addObject:@{
+				@"pid": @(a.processIdentifier),
+				@"bundle": a.bundleIdentifier ?: @"",
+				@"name": a.localizedName ?: @"",
+				@"hidden": @(a.hidden),
+			}];
+		}
+		return CFPropertyListCreateData(NULL, (__bridge CFTypeRef)out, kCFPropertyListXMLFormat_v1_0, 0, NULL);
+	}
+}
+
+// An app's hidden state, through NSRunningApplication: 1 hidden, 0 shown,
+// -1 when no running app has the pid.
+int sk_app_hidden(int pid) {
+	@autoreleasepool {
+		NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+		if (!a) return -1;
+		return a.hidden ? 1 : 0;
+	}
+}

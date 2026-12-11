@@ -179,6 +179,9 @@ int sk_set_window_fullscreen(int pid, uint32_t wid, int on);
 CFDataRef sk_window_titles(int pid);
 int sk_ax_trusted(void);
 CFDataRef sk_window_subroles(int pid, int *axerr, int *subrole);
+// Implemented in app.m.
+CFDataRef sk_running_apps(void);
+int sk_app_hidden(int pid);
 */
 import "C"
 
@@ -363,6 +366,40 @@ func WindowTitlesForPID(pid int) map[uint32]string {
 		out[uint32(e.ID)] = e.Title
 	}
 	return out
+}
+
+// RunningApp is one process of an app as NSWorkspace lists it, with its
+// hidden state.
+type RunningApp struct {
+	PID    int    `plist:"pid"`
+	Bundle string `plist:"bundle"`
+	Name   string `plist:"name"`
+	Hidden bool   `plist:"hidden"`
+}
+
+// RunningApps lists the running apps that may own windows: every one whose
+// activation policy is not prohibited. Main thread only.
+func RunningApps() ([]RunningApp, error) {
+	var out []RunningApp
+	if err := decodeData(C.sk_running_apps(), "running apps", &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ErrNoApp is a pid no running app has.
+var ErrNoApp = errors.New("no running app has the pid")
+
+// AppHidden reports whether the app running as pid is hidden, as
+// NSRunningApplication reports it.
+func AppHidden(pid int) (bool, error) {
+	switch C.sk_app_hidden(C.int(pid)) {
+	case 1:
+		return true, nil
+	case 0:
+		return false, nil
+	}
+	return false, fmt.Errorf("app %d: %w", pid, ErrNoApp)
 }
 
 // BundleIDForPID resolves a process's bundle identifier, "" if none.

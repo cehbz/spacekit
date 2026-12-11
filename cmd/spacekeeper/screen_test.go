@@ -1113,7 +1113,6 @@ var launcherB = arrangement.AppSeen{RunningApp: running(appB, 31)}
 // notification shows it again; each change is published as AppChanged after
 // the Current that carries it.
 func TestScreenAHideNotificationHidesTheAppInCurrentAndAShowNotificationShowsIt(t *testing.T) {
-	pending(t)
 	r := &fakeReader{pic: withApps(testPicture())}
 	b, _, out := startScreen(t, r, CurrentChanged{}, AppChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -1132,7 +1131,6 @@ func TestScreenAHideNotificationHidesTheAppInCurrentAndAShowNotificationShowsIt(
 // The seed read gives Current each running app with its hidden state, one
 // with no window included.
 func TestScreenStartupSeedsEachRunningAppAndItsHiddenStateFromTheRead(t *testing.T) {
-	pending(t)
 	p := holding(withApps(twoWindows(), 11), launcherB)
 	r := &fakeReader{pic: p}
 	_, _, out := startScreen(t, r, CurrentChanged{})
@@ -1152,7 +1150,6 @@ func TestScreenStartupSeedsEachRunningAppAndItsHiddenStateFromTheRead(t *testing
 // an app can launch hidden (a login item set to hide), and one launched
 // shown is reconciled as one that changed.
 func TestScreenAnAppsLaunchSeedsItsHiddenStateAndPublishesIt(t *testing.T) {
-	pending(t)
 	r := &fakeReader{pic: withApps(testPicture())}
 	b, _, out := startScreen(t, r, CurrentChanged{}, AppChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -1173,7 +1170,6 @@ func TestScreenAnAppsLaunchSeedsItsHiddenStateAndPublishesIt(t *testing.T) {
 // A running app's termination takes it out of Current, and with it its hidden
 // state; a termination of a process Current does not hold changes nothing.
 func TestScreenATerminatedRunningAppLeavesCurrent(t *testing.T) {
-	pending(t)
 	r := &fakeReader{pic: holding(withApps(twoWindows(), 11), launcherB)}
 	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -1190,7 +1186,6 @@ func TestScreenATerminatedRunningAppLeavesCurrent(t *testing.T) {
 // published at once and taken into Current only when the next full read
 // agrees on it.
 func TestScreenValidationAdoptsAHiddenStateDifferenceOnlyWhenTwoConsecutiveReadsAgree(t *testing.T) {
-	pending(t)
 	r := &fakeReader{pic: withApps(testPicture())}
 	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{}, AppChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second)
@@ -1218,7 +1213,6 @@ func TestScreenValidationAdoptsAHiddenStateDifferenceOnlyWhenTwoConsecutiveReads
 // dropped from Current only when two consecutive reads agree, as a window
 // is.
 func TestScreenValidationDropsARunningAppTheReadNoLongerListsOnlyWhenTwoConsecutiveReadsAgree(t *testing.T) {
-	pending(t)
 	r := &fakeReader{pic: holding(withApps(testPicture()), launcherB)}
 	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{})
 	expectEvent(t, out, CurrentChanged{}, time.Second)
@@ -1243,7 +1237,6 @@ func TestScreenValidationDropsARunningAppTheReadNoLongerListsOnlyWhenTwoConsecut
 // is taken into Current only when two consecutive reads agree, and its
 // arrival is published as AppChanged, as a launch's is.
 func TestScreenValidationAddsARunningAppTheReadListsOnlyWhenTwoConsecutiveReadsAgree(t *testing.T) {
-	pending(t)
 	r := &fakeReader{pic: withApps(testPicture())}
 	b, sc, out := startScreen(t, r, CurrentChanged{}, WindowChanged{}, Difference{}, AppChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second)
@@ -1270,7 +1263,6 @@ func TestScreenValidationAddsARunningAppTheReadListsOnlyWhenTwoConsecutiveReadsA
 // check unknown, so the settled kind stays standard and no KindSettled is
 // published; once the app is shown its windows are checked again.
 func TestScreenAWindowOfAHiddenAppChecksUnknownAndKeepsItsSettledKind(t *testing.T) {
-	pending(t)
 	r := kindReader()
 	withApps(r.pic)
 	b, _, out := startScreen(t, r, CurrentChanged{})
