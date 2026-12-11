@@ -6,14 +6,14 @@ Keeps each window on its space and at its frame, and restores it after a reboot 
 go build -o spacekeeper ./cmd/spacekeeper
 
 spacekeeper watch [-interval 1m]  run resident (the launchd agent): keep the arrangement and restore windows
-spacekeeper inspect             each window with its space, the window server's frame, and the frame, role and subrole its app reports via Accessibility
+spacekeeper inspect             each window with its space, the window server's frame, the frame, role and subrole its app reports via Accessibility, and hidden when its app is hidden
 spacekeeper inspect [-record] [-last N] W
                                 one window's record, bindings, and its decisions interleaved with the window-server events behind them;
                                 W is a window id or text in an open window's app name or title (-record: a record id)
-spacekeeper log [-last N] [-v]  recent changes to the arrangement and display changes; -v lists each window
+spacekeeper log [-last N] [-v]  recent changes to the arrangement and display changes; -v lists each window and app
 spacekeeper log -events [-last N] [-since T]  the raw event stream; T in RFC 3339
-spacekeeper undo N              revert change N from the log, the not-standard marks it set included; the agent restores the windows within a minute
-spacekeeper dirty               mark every window on screen that has a target dirty; the agent restores each within a minute
+spacekeeper undo N              revert change N from the log, the not-standard marks and apps' hidden targets it set included; the agent restores the windows and apps within a minute
+spacekeeper dirty               mark every window on screen that has a target dirty, and every app of one that has a hidden target; the agent restores each within a minute
 spacekeeper apps [-apply]       each app, managed or unmanaged, with its logins and records; -apply deletes the unmanaged apps' records
 spacekeeper frames [-for 20s] [-every 200ms]  sample each window's drawn rect against its frame; run while switching spaces
 spacekeeper place [-space id] W X Y WIDTH HEIGHT  move or resize window W (needs Accessibility; for on-machine tests)

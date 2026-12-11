@@ -35,7 +35,6 @@ func TestEventLineShowsAFullscreenTarget(t *testing.T) {
 // log -v shows an app's event by the app's name, with the hidden target the
 // change closed and opened, as a window's shows its placements.
 func TestEventLineShowsAnAppsHiddenTarget(t *testing.T) {
-	pending(t)
 	shown, hidden := false, true
 	for _, c := range []struct {
 		ev   store.Event
