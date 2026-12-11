@@ -45,10 +45,10 @@ commands:
   frames    sample drawn rects against window bounds; run while switching
             spaces
   log       list recent changes to the arrangement and display disturbances
-  undo N    revert change N from the log; the agent restores the windows back
+  undo N    revert change N from the log; the agent restores the windows and
+            apps back at its next reconciliation
+  dirty     mark every window and its app dirty; the agent restores them back
             at its next reconciliation
-  dirty     mark every window dirty; the agent restores the windows back at its
-            next reconciliation
   place [-space id] W X Y WIDTH HEIGHT
             move or resize window W (needs Accessibility; for on-machine tests)
   apps [-apply]
@@ -405,7 +405,8 @@ func inspectCmd() error {
 
 // inspectLine is one window of the listing: id, app, title, space, the
 // window server's frame and the app's AX frame, with MISMATCH when they
-// differ, and the app's AX role/subrole.
+// differ, the app's AX role/subrole, and hidden when the snapshot holds its
+// running app hidden.
 func inspectLine(s *snapshot, w layout.LiveWindow) string {
 	space := s.idToKey[s.winSpace[w.ID]]
 	if d, ok := s.fsWindow[w.ID]; ok {
@@ -423,6 +424,9 @@ func inspectLine(s *snapshot, w layout.LiveWindow) string {
 	}
 	if role, subrole, ok := skylight.WindowAXRole(w.OwnerPID, w.ID); ok {
 		line += " role=" + role + "/" + subrole
+	}
+	if s.hiddenApp(w.OwnerPID) {
+		line += " hidden"
 	}
 	return line
 }

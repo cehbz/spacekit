@@ -18,7 +18,7 @@ func openStore() (*store.Store, error) {
 
 // logCmd prints the latest changes and the display disturbances since the
 // first of them, oldest first: one line each, and with verbose one line per
-// window under each change.
+// window or app under each change.
 func logCmd(last int, verbose bool) error {
 	st, err := openStore()
 	if err != nil {
@@ -82,7 +82,17 @@ func summary(e store.Entry) string {
 	return strings.Join(parts, ", ")
 }
 
+// eventLine is one event of a change as log -v shows it: a window's by app
+// and title with the placements the change closed and opened, an app's by
+// its name with the hidden targets.
 func eventLine(ev store.Event) string {
+	if ev.OfApp {
+		text := fmt.Sprintf("%-9s %s", ev.Kind, ev.App)
+		if ev.FromHidden != nil || ev.ToHidden != nil {
+			text += "  " + hiddenTarget(ev.FromHidden) + " -> " + hiddenTarget(ev.ToHidden)
+		}
+		return text
+	}
 	title := ev.Title
 	if len(title) > 36 {
 		title = title[:36]
@@ -94,6 +104,14 @@ func eventLine(ev store.Event) string {
 	return text
 }
 
+// hiddenTarget is a hidden target as log -v shows it.
+func hiddenTarget(hidden *bool) string {
+	if hidden == nil {
+		return "none"
+	}
+	return hiddenWord(*hidden)
+}
+
 func placement(p *arrangement.Placement) string {
 	if p == nil {
 		return "none"
@@ -101,8 +119,8 @@ func placement(p *arrangement.Placement) string {
 	return placementText(*p)
 }
 
-// undoCmd reverts one change; the running agent restores the windows back at its
-// next reconciliation.
+// undoCmd reverts one change; the running agent restores the windows and apps
+// at its next reconciliation.
 func undoCmd(arg string) error {
 	id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
 	if err != nil {
@@ -117,7 +135,7 @@ func undoCmd(arg string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("reverted %d window(s)", reverted)
+	fmt.Printf("reverted %d window(s) and app(s)", reverted)
 	if skipped > 0 {
 		fmt.Printf(", left %d that changed again since", skipped)
 	}
@@ -125,8 +143,9 @@ func undoCmd(arg string) error {
 	return nil
 }
 
-// dirtyCmd marks every window of the current arrangement dirty; the running
-// agent restores them at its next reconciliation.
+// dirtyCmd marks every window of the current arrangement dirty, and every app
+// with a window on screen and a hidden target; the running agent restores
+// them at its next reconciliation.
 func dirtyCmd() error {
 	s, err := readAll()
 	if err != nil {
@@ -145,7 +164,7 @@ func dirtyCmd() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%d window(s) marked dirty; the agent restores them at its next reconciliation\n", n)
+	fmt.Printf("%d window(s) and their apps marked dirty; the agent restores them at its next reconciliation\n", n)
 	return nil
 }
 

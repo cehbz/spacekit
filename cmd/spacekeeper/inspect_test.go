@@ -109,7 +109,6 @@ func TestInspectShowsTheFullscreenForm(t *testing.T) {
 // inspect marks each window of a running app Current holds hidden, and no
 // other.
 func TestInspectMarksEachWindowOfAHiddenApp(t *testing.T) {
-	pending(t)
 	p := testPicture()
 	p.windows = []layout.LiveWindow{
 		{ID: 1, OwnerPID: 99990, OwnerName: "Anki", BundleID: "net.ankiweb.dtop", Title: "User 1 - Anki", Frame: layout.Rect{W: 100, H: 100}},
