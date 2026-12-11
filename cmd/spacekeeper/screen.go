@@ -42,12 +42,12 @@ func (liveReader) window(wid uint32) (layout.LiveWindow, []uint64, error) { retu
 func (liveReader) spaceList() ([]skylight.Display, error)                 { return skylight.ManagedDisplaySpaces() }
 func (liveReader) visibleFrame(uuid string) (layout.Rect, error)          { return liveVisibleFrame(uuid) }
 func (liveReader) axList(pid int) (map[uint32]string, error)              { return skylight.WindowSubroles(pid) }
-func (liveReader) appHidden(pid int) (bool, error)                        { return false, nil }
+func (liveReader) appHidden(pid int) (bool, error)                        { return skylight.AppHidden(pid) }
 
-// screen keeps Current from the window server's events and publishes it by
-// value after every change. It owns the per-window request set, kept at
-// every placeable window it knows. The tick validates Current against a read
-// of the screen.
+// screen keeps Current from the window server's events and the system's app
+// notifications, and publishes it by value after every change. It owns the
+// per-window request set, kept at every placeable window it knows. The tick
+// validates Current against a read of the screen.
 type screen struct {
 	b                        *bus.Bus
 	sub                      *bus.Subscription
@@ -58,11 +58,12 @@ type screen struct {
 	set                      watched
 	pending                  map[uint32]*layout.LiveWindow // last validation's differences: the window as read, nil when gone
 	pendingSpace             map[uint32]uint64
-	pendingGone              map[uint32]bool       // listed windows the last validation's read did not list
-	lastTitle                map[uint32]string     // each window's title at its latest read
-	lastKind                 map[uint32]windowKind // each window's kind at its latest check
-	axLost                   bool                  // the latest Accessibility list was read without the grant
-	axFailed                 map[int]bool          // apps whose Accessibility lists failed since they last listed, by pid
+	pendingGone              map[uint32]bool              // listed windows the last validation's read did not list
+	pendingApps              map[int]*arrangement.AppSeen // last validation's differing running apps, by pid: the app as read, nil when gone
+	lastTitle                map[uint32]string            // each window's title at its latest read
+	lastKind                 map[uint32]windowKind        // each window's kind at its latest check
+	axLost                   bool                         // the latest Accessibility list was read without the grant
+	axFailed                 map[int]bool                 // apps whose Accessibility lists failed since they last listed, by pid
 	sendFailing, overflowing bool
 }
 
@@ -71,7 +72,7 @@ func newScreen(b *bus.Bus, r reader, onMain func(func())) *screen {
 	return &screen{b: b, r: r, onMain: onMain, send: skylight.RequestWindowNotifications, axFailed: map[int]bool{},
 		sub: b.Subscribe("screen", event.WindowAttached{}, event.WindowDetached{}, event.WindowMoved{}, event.WindowResized{},
 			event.WindowDestroyed{}, event.SpaceCreated{}, event.SpaceDestroyed{}, event.SpaceSwitched{}, event.DisplayReconfigured{},
-			Tick{})}
+			event.AppLaunched{}, event.AppHidden{}, event.AppShown{}, event.AppTerminated{}, Tick{})}
 }
 
 func (s *screen) run(ctx context.Context) {
@@ -116,7 +117,65 @@ func (s *screen) handle(e event.Event) {
 		}
 	case event.WindowDestroyed:
 		s.remove(e.Window, false)
+	case event.AppLaunched:
+		s.launched(e.RunningApp)
+	case event.AppHidden:
+		s.hide(e.RunningApp, true)
+	case event.AppShown:
+		s.hide(e.RunningApp, false)
+	case event.AppTerminated:
+		s.terminated(e.RunningApp)
 	}
+}
+
+// launched adds a running app to Current with its hidden state read from the
+// app, and publishes its arrival: an app can launch hidden. One gone by the
+// read is logged and left out; its termination follows.
+func (s *screen) launched(a arrangement.RunningApp) {
+	var hidden bool
+	var err error
+	s.onMain(func() { hidden, err = s.r.appHidden(a.PID) })
+	if err != nil {
+		log.Printf("screen: %s (pid %d) launched: hidden state unread: %v", a.Name, a.PID, err)
+		return
+	}
+	s.setApp(arrangement.AppSeen{RunningApp: a, Hidden: hidden})
+}
+
+// hide takes a running app's hide or show into Current. A running app
+// Current does not hold is left to validation, which adds it.
+func (s *screen) hide(a arrangement.RunningApp, hidden bool) {
+	held, ok := s.pic.apps[a.PID]
+	if !ok || held.Hidden == hidden {
+		return
+	}
+	held.Hidden = hidden
+	s.setApp(held)
+}
+
+// setApp holds running app a in Current as given, and publishes Current,
+// then a's AppChanged: its arrival or its change of hidden state. A running
+// app Current already holds as given publishes nothing.
+func (s *screen) setApp(a arrangement.AppSeen) {
+	if held, ok := s.pic.apps[a.PID]; ok && held == a {
+		return
+	}
+	if s.pic.apps == nil {
+		s.pic.apps = map[int]arrangement.AppSeen{}
+	}
+	s.pic.apps[a.PID] = a
+	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
+	s.b.Publish(AppChanged{Stamp: event.Now(), AppSeen: a})
+}
+
+// terminated drops a running app from Current; one Current does not hold
+// changes nothing.
+func (s *screen) terminated(a arrangement.RunningApp) {
+	if _, ok := s.pic.apps[a.PID]; !ok {
+		return
+	}
+	delete(s.pic.apps, a.PID)
+	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
 }
 
 // readOne reads one window and places it in Current. The window list omits a
@@ -366,6 +425,7 @@ func (s *screen) validate(cause string) {
 		}
 		delete(s.pending, d.window)
 	}
+	s.validateApps(cause, fresh)
 	titled := s.readTitles(fresh)
 	settled := s.checkKinds(fresh)
 	if titled || len(settled) > 0 {
@@ -373,6 +433,79 @@ func (s *screen) validate(cause string) {
 	}
 	s.kindsSettled(settled)
 	s.unlist(cause, fresh)
+}
+
+// validateApps compares the running apps fresh, a full read, lists with
+// those Current holds: a running app Current lacks, one it holds that the
+// read no longer lists, and a hidden state that differs. Each difference is
+// logged and published, and taken into Current only when the previous
+// validation reported the same one for that process (DESIGN.md, Current).
+func (s *screen) validateApps(cause string, fresh *snapshot) {
+	pids := make([]int, 0, len(fresh.apps)+len(s.pic.apps))
+	for pid := range fresh.apps {
+		pids = append(pids, pid)
+	}
+	for pid := range s.pic.apps {
+		if _, listed := fresh.apps[pid]; !listed {
+			pids = append(pids, pid)
+		}
+	}
+	sort.Ints(pids)
+	next := map[int]*arrangement.AppSeen{}
+	var adopt []int
+	for _, pid := range pids {
+		held, isHeld := s.pic.apps[pid]
+		read, listed := fresh.apps[pid]
+		var text string
+		switch {
+		case !isHeld:
+			text = fmt.Sprintf("missed running app %d %s, %s", pid, read.Name, hiddenWord(read.Hidden))
+		case !listed:
+			text = fmt.Sprintf("kept running app %d %s that is gone", pid, held.Name)
+		case held.Hidden != read.Hidden:
+			text = fmt.Sprintf("running app %d %s %s, had %s", pid, read.Name, hiddenWord(read.Hidden), hiddenWord(held.Hidden))
+		default:
+			continue
+		}
+		log.Printf("validate (%s): %s", cause, text)
+		s.b.Publish(Difference{Stamp: event.Now(), Text: text})
+		if listed {
+			next[pid] = &read
+		} else {
+			next[pid] = nil
+		}
+		if prev, seen := s.pendingApps[pid]; seen && sameRead(prev, next[pid]) {
+			adopt = append(adopt, pid)
+		}
+	}
+	s.pendingApps = next
+	for _, pid := range adopt {
+		a := next[pid]
+		log.Printf("validate (%s): adopted running app %d", cause, pid)
+		delete(s.pendingApps, pid)
+		if a != nil {
+			s.setApp(*a)
+		} else {
+			s.terminated(s.pic.apps[pid].RunningApp)
+		}
+	}
+}
+
+// sameRead reports whether two validations read a running app alike: both
+// found it gone, or both read it with the same identity and hidden state.
+func sameRead(a, b *arrangement.AppSeen) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// hiddenWord is a hidden state as the logs show it.
+func hiddenWord(hidden bool) string {
+	if hidden {
+		return "hidden"
+	}
+	return "shown"
 }
 
 // readTitle takes a read of a window's title: the title settles once two
@@ -421,8 +554,10 @@ func (s *screen) checkKinds(fresh *snapshot) []uint32 {
 // checkKind takes a read of window w, placed in p as the read found it, as
 // a check of its kind when p shows its space: Accessibility lists a window
 // only while its space is shown, so a window on a hidden space is not
-// checked. The kind settles once two consecutive checks agree on standard or
-// not standard; an unknown check breaks a run and leaves the settled kind.
+// checked. A window whose running app Current holds hidden checks unknown,
+// since a hidden app lists its windows with another subrole. The kind
+// settles once two consecutive checks agree on standard or not standard; an
+// unknown check breaks a run and leaves the settled kind.
 // lists holds the read's Accessibility lists, one per app. It reports
 // whether the settled kind changed.
 func (s *screen) checkKind(p *snapshot, w layout.LiveWindow, lists map[int]map[uint32]string) bool {
@@ -430,7 +565,10 @@ func (s *screen) checkKind(p *snapshot, w layout.LiveWindow, lists map[int]map[u
 	if !placed || !p.current[sp] {
 		return false
 	}
-	k := kindIn(p, w, s.appList(w.OwnerPID, w.OwnerName, lists))
+	k := kindUnknown
+	if !s.pic.hiddenApp(w.OwnerPID) {
+		k = kindIn(p, w, s.appList(w.OwnerPID, w.OwnerName, lists))
+	}
 	prev, checked := s.lastKind[w.ID]
 	s.lastKind[w.ID] = k
 	if !checked || prev != k || k == kindUnknown || s.pic.kinds[w.ID] == k {
