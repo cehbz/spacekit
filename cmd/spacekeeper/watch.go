@@ -104,6 +104,32 @@ func placementText(p arrangement.Placement) string {
 	return fmt.Sprintf("%.8s %.0f,%.0f %.0fx%.0f", p.Space, p.Frame.X, p.Frame.Y, p.Frame.W, p.Frame.H)
 }
 
+// logAppDecisions writes one line per reconciliation that decided about an
+// app's hidden state, naming the apps dirty or restored, and a failure per
+// failed restore of an app.
+func logAppDecisions(cause string, ds []arrangement.AppDecision) {
+	if len(ds) == 0 {
+		return
+	}
+	counts := map[arrangement.Kind]int{}
+	var touched []string
+	for _, d := range ds {
+		counts[d.Kind]++
+		switch d.Kind {
+		case arrangement.Dirty, arrangement.Restore:
+			touched = append(touched, d.Seen.Name)
+		case arrangement.Failed:
+			failures.fail(failf("restore failed: %s %s; target %s", d.Seen.Name, hiddenWord(d.Seen.Hidden), hiddenWord(d.Want)))
+		}
+	}
+	line := fmt.Sprintf("reconcile (%s): apps adopted %d, dirty %d, restored %d, clean %d, failed %d", cause,
+		counts[arrangement.Adopt], counts[arrangement.Dirty], counts[arrangement.Restore], counts[arrangement.Clean], counts[arrangement.Failed])
+	if len(touched) > 0 {
+		line += ": " + strings.Join(touched, "; ")
+	}
+	log.Print(line)
+}
+
 // logDecisions writes one line per reconciliation that did something, and one line
 // per failed restore. A reconciliation that marked records counts them unkept.
 func logDecisions(cause string, ds []arrangement.Decision) {

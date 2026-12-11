@@ -2448,7 +2448,6 @@ func loginRestoreOfB(t *testing.T, st *store.Store) (*bus.Bus, *bus.Subscription
 
 // An app with no hidden target is adopted as it is.
 func TestModelStartupAdoptsEachAppsHiddenStateAsItIs(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(withApps(twoWindows(), 11)))
@@ -2470,7 +2469,6 @@ func TestModelStartupAdoptsEachAppsHiddenStateAsItIs(t *testing.T) {
 // A user's hide moves the app's hidden target to hidden, and a show moves it
 // back; neither is restored.
 func TestModelAUsersHideMovesTheAppsHiddenTargetAndAShowMovesItBack(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(withApps(twoWindows())))
@@ -2495,7 +2493,6 @@ func TestModelAUsersHideMovesTheAppsHiddenTargetAndAShowMovesItBack(t *testing.T
 // At a login an app already running at the login's first reconciliation and
 // off its hidden target is restored; an app at its hidden target is left.
 func TestModelAtALoginAnAppRunningAtTheFirstReconciliationIsRestoredToItsHiddenTarget(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
 	b1.Publish(current(withApps(twoWindows())))
@@ -2516,7 +2513,6 @@ func TestModelAtALoginAnAppRunningAtTheFirstReconciliationIsRestoredToItsHiddenT
 // reconciliation is present at it, and is restored to its hidden target at
 // its first reconciliation with a window, whatever its launch did before.
 func TestModelAtALoginAnAppOpenedWithinFiveMinutesOfTheFirstReconciliationIsRestoredToItsHiddenTarget(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
 	b1.Publish(current(withApps(twoWindows(), 11)))
@@ -2538,7 +2534,6 @@ func TestModelAtALoginAnAppOpenedWithinFiveMinutesOfTheFirstReconciliationIsRest
 // An app the user launches after the login's 5 minutes keeps the hidden state
 // it opens in, and its hidden target follows it.
 func TestModelAnAppLaunchedByTheUserAfterTheLoginKeepsItsStateAndItsTargetFollows(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
 	b, out := appModel(t, st, 7, defaultConfig(), clock.now)
@@ -2561,7 +2556,6 @@ func TestModelAnAppLaunchedByTheUserAfterTheLoginKeepsItsStateAndItsTargetFollow
 // a lock or a screen sleep) is restored to its hidden target when the hold
 // ends.
 func TestModelAnAppLaunchedDuringAHoldIsRestoredToItsHiddenTargetWhenTheHoldEnds(t *testing.T) {
-	pending(t)
 	for _, c := range []struct {
 		name       string
 		begin, end event.Event
@@ -2593,7 +2587,6 @@ func TestModelAnAppLaunchedDuringAHoldIsRestoredToItsHiddenTargetWhenTheHoldEnds
 // A restore that does not take leaves the app's hidden target, and the app
 // dirty with the restore tried, which the tick does not restore again.
 func TestModelAFailedAppRestoreLeavesTheHiddenTarget(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := loginRestoreOfB(t, st)
 	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
@@ -2610,7 +2603,6 @@ func TestModelAFailedAppRestoreLeavesTheHiddenTarget(t *testing.T) {
 // The agent's own hide, reported after its restore ended, brings the app to
 // its hidden target: clean, the target unmoved.
 func TestModelTheAgentsOwnHideReportedAfterTheRestoreEndsCleansTheApp(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := loginRestoreOfB(t, st)
 	b.Publish(RestoreEnded{Stamp: event.Now()}) // the hide's report is late
@@ -2628,7 +2620,6 @@ func TestModelTheAgentsOwnHideReportedAfterTheRestoreEndsCleansTheApp(t *testing
 // however soon after the restore: a restore is no system cause for an app,
 // since the agent's own hide or show lands the app on its target.
 func TestModelAnAppShowingItselfAfterTheAgentHidItAtALoginIsTheUsers(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := loginRestoreOfB(t, st)
 	appChanged(b, withApps(again(), 21), running(appB, 21)) // the agent's hide, during the restore
@@ -2646,7 +2637,6 @@ func TestModelAnAppShowingItselfAfterTheAgentHidItAtALoginIsTheUsers(t *testing.
 // An agent restart is not a login: an app's hidden state that differs from
 // its target at the restart changed for the user.
 func TestModelAnAgentRestartTreatsAnAppsHiddenStateDifferenceAsTheUsers(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
 	b1.Publish(current(withApps(twoWindows())))
@@ -2662,7 +2652,6 @@ func TestModelAnAgentRestartTreatsAnAppsHiddenStateDifferenceAsTheUsers(t *testi
 
 // An unmanaged app's hidden state is never recorded or restored.
 func TestModelAnUnmanagedAppsHiddenStateIsNeverRecordedOrRestored(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	cfg := defaultConfig()
 	cfg.Unmanaged = []string{"b.app"}
@@ -2681,7 +2670,6 @@ func TestModelAnUnmanagedAppsHiddenStateIsNeverRecordedOrRestored(t *testing.T) 
 // Undo of the change that moved an app's hidden target reverts the target
 // and marks the app dirty; the next tick restores the app.
 func TestModelUndoOfAnAppsHideRevertsItsTargetAndTheTickRestoresTheApp(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(withApps(twoWindows())))
@@ -2709,7 +2697,6 @@ func TestModelUndoOfAnAppsHideRevertsItsTargetAndTheTickRestoresTheApp(t *testin
 // A display change is no system cause for an app: a hide during one is the
 // user's.
 func TestModelAnAppHiddenDuringADisplayChangeIsTheUsers(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(withApps(twoWindows())))
@@ -2726,7 +2713,6 @@ func TestModelAnAppHiddenDuringADisplayChangeIsTheUsers(t *testing.T) {
 // A settled display change is a fresh cause: an app whose restore failed is
 // restored again, as a window is.
 func TestModelADisplaySettleRetriesAFailedAppRestore(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := loginRestoreOfB(t, st)
 	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
@@ -2745,7 +2731,6 @@ func TestModelADisplaySettleRetriesAFailedAppRestore(t *testing.T) {
 // does not hide it. Here the user hides and shows B while a display change
 // runs, so the settle compares B shown after a change to its hidden state.
 func TestModelAUsersShowAfterAFailedHideMovesTheHiddenTargetToShown(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := loginRestoreOfB(t, st)
 	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
@@ -2769,7 +2754,6 @@ func TestModelAUsersShowAfterAFailedHideMovesTheHiddenTargetToShown(t *testing.T
 // an app whose restore failed and which relaunches itself during a hold, a
 // new running app, is restored again when the hold ends.
 func TestModelAnAppWithAFailedRestoreRelaunchedDuringAHoldIsRestoredAgainWhenTheHoldEnds(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := loginRestoreOfB(t, st)
 	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
@@ -2802,7 +2786,6 @@ func TestModelAnAppWithAFailedRestoreRelaunchedDuringAHoldIsRestoredAgainWhenThe
 // display set, an app off the target it took on the laptop alone is
 // restored.
 func TestModelAnAppsHiddenTargetHoldsAcrossArrangements(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b1, out1 := appModel(t, st, 7, defaultConfig(), time.Now)
 	b1.Publish(current(withApps(twoWindows(), 11))) // the laptop alone: B hidden
@@ -2827,7 +2810,6 @@ func TestModelAnAppsHiddenTargetHoldsAcrossArrangements(t *testing.T) {
 // whose other process owns its windows, never moves the app's hidden target,
 // which Reconcile takes from the running app whose windows it keeps.
 func TestModelAWindowlessRunningAppNeverMovesTheHiddenTarget(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	launcher := running(appB, 31)
@@ -2850,7 +2832,6 @@ func TestModelAWindowlessRunningAppNeverMovesTheHiddenTarget(t *testing.T) {
 // a window can be read before its app's launch reaches Current, and until
 // then the app's hidden state is unknown.
 func TestModelAnAppIsComparedOnlyOnceCurrentHoldsTheRunningAppOfItsWindows(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)
 	b.Publish(current(holding(twoWindows(), arrangement.AppSeen{RunningApp: running(appA, 10)}))) // B's launch not in Current yet
@@ -2868,7 +2849,6 @@ func TestModelAnAppIsComparedOnlyOnceCurrentHoldsTheRunningAppOfItsWindows(t *te
 // state ambiguous, so the agent reports a failure naming B and both pids and
 // compares nothing for B; the windows reconcile as usual and A is unaffected.
 func TestModelAnAppWithTwoRunningAppsOwningKeptWindowsIsReportedAndNotCompared(t *testing.T) {
-	pending(t)
 	_, u := captureFailures(t)
 	st := tempStore(t)
 	b, out := startModelWith(t, st, displayGrace)

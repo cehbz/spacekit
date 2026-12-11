@@ -74,14 +74,22 @@ type Seen struct {
 // session, its time and cause, the windows in Current to reconcile, and which
 // of them changed for a system cause (a display change, a reappearance after a
 // reboot or relaunch, a restore). A window not in System changed for the user.
+// Apps are the apps to compare, each as the running app whose windows the
+// reconciliation keeps; AppSystem names, by pid, those with a system cause (its
+// first reconciliation in a login at which it is present, its launch during a
+// hold), and AppChanged those whose hidden state changed in Current behind
+// this reconciliation.
 type Look struct {
-	Arr     int64
-	Session time.Time
-	At      time.Time
-	Cause   string
-	Windows []Seen
-	System  map[uint32]bool
-	Retry   bool // a fresh system cause: a window whose restore was already attempted is restored again rather than reported failed
+	Arr        int64
+	Session    time.Time
+	At         time.Time
+	Cause      string
+	Windows    []Seen
+	System     map[uint32]bool
+	Retry      bool // a fresh system cause: a window or app whose restore was already attempted is restored again rather than reported failed
+	Apps       []AppSeen
+	AppSystem  map[int]bool
+	AppChanged map[int]bool
 }
 
 type Kind int

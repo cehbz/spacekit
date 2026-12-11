@@ -71,12 +71,12 @@ func TestLoginsFirstReconcileIsPendingUntilOneCompletes(t *testing.T) {
 	m := idleModel(st, 7, clock)
 	session, all := m.session(), seenWindows(m.pic)
 	execSQL(t, db, `ALTER TABLE arrangement RENAME TO arrangement_gone`)
-	m.reconcile("startup", nil, false, nil) // records the login, then fails
+	m.reconcile("startup", nil, nil, false, nil) // records the login, then fails
 	execSQL(t, db, `ALTER TABLE arrangement_gone RENAME TO arrangement`)
 	if login, err := m.recordLogin(session, clock.now(), all); err != nil || !login.pending {
 		t.Fatalf("after a failed first reconciliation recordLogin = %+v, %v; want the login's first reconciliation", login, err)
 	}
-	m.reconcile("startup (retry)", nil, false, nil)
+	m.reconcile("startup (retry)", nil, nil, false, nil)
 	if login, err := m.recordLogin(session, clock.now(), all); err != nil || login.pending {
 		t.Fatalf("after a completed reconciliation recordLogin = %+v, %v; want a later reconciliation", login, err)
 	}
@@ -146,7 +146,7 @@ func TestTickSkipsMarksOfUnmanagedApps(t *testing.T) {
 	st, _ := faultyStore(t)
 	clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
 	m := idleModel(st, 7, clock)
-	m.reconcile("startup", nil, false, nil) // adopts windows 1 (A) and 2 (B)
+	m.reconcile("startup", nil, nil, false, nil) // adopts windows 1 (A) and 2 (B)
 	arr, err := st.Arrangement(displaySet(m.pic.spaces))
 	if err != nil {
 		t.Fatal(err)
