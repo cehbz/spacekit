@@ -70,16 +70,15 @@ var kindNames = []string{
 // appTyped builds the event for an app notification's kind and the running
 // app it names; nil for a kind that is not an app's.
 func appTyped(kind int, s event.Stamp, a arrangement.RunningApp) event.Event {
-	named := arrangement.RunningApp{Name: a.Name}
 	switch kind {
 	case kAppLaunched:
-		return event.AppLaunched{Stamp: s, RunningApp: named}
+		return event.AppLaunched{Stamp: s, RunningApp: a}
 	case kAppHidden:
-		return event.AppHidden{Stamp: s, RunningApp: named}
+		return event.AppHidden{Stamp: s, RunningApp: a}
 	case kAppShown:
-		return event.AppShown{Stamp: s, RunningApp: named}
+		return event.AppShown{Stamp: s, RunningApp: a}
 	case kAppTerminated:
-		return event.AppTerminated{Stamp: s, RunningApp: named}
+		return event.AppTerminated{Stamp: s, RunningApp: a}
 	}
 	return nil
 }

@@ -102,7 +102,6 @@ var anki = arrangement.RunningApp{Bundle: "net.ankiweb.dtop", Name: "Anki", PID:
 // An app's launch, hide, show and termination each carry the running app the
 // notification names: its process id, bundle id and name.
 func TestAppNotificationsCarryTheRunningApp(t *testing.T) {
-	pending(t)
 	s := event.Stamp{At: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
 	cases := []struct {
 		kind int
@@ -123,7 +122,6 @@ func TestAppNotificationsCarryTheRunningApp(t *testing.T) {
 // A termination notification reaches the sink as AppTerminated, naming the
 // running app that ended.
 func TestATerminationReachesTheSinkAsAppTerminatedWithItsRunningApp(t *testing.T) {
-	pending(t)
 	var got []event.Event
 	setSink(func(e event.Event) { got = append(got, e) })
 	defer setSink(nil)

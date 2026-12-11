@@ -145,6 +145,9 @@ int sysevents_start(void) {
 	[NSApplication sharedApplication];
 	[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
 	observeApp(NSWorkspaceDidLaunchApplicationNotification, kAppLaunched);
+	observeApp(NSWorkspaceDidHideApplicationNotification, kAppHidden);
+	observeApp(NSWorkspaceDidUnhideApplicationNotification, kAppShown);
+	observeApp(NSWorkspaceDidTerminateApplicationNotification, kAppTerminated);
 	observe(NSWorkspaceScreensDidSleepNotification, kScreensSleep);
 	observe(NSWorkspaceScreensDidWakeNotification, kScreensWake);
 	observe(NSWorkspaceWillSleepNotification, kSystemWillSleep);
