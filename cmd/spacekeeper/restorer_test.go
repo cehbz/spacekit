@@ -19,6 +19,7 @@ type fakeOrders struct {
 	calls    chan string
 	moveErr  error
 	frameErr error
+	appErr   error // what hide and unhide return
 
 	mu         sync.Mutex
 	switchedOn []string      // the display of each switchSpace, in order
@@ -51,8 +52,8 @@ func (f *fakeOrders) switchSpace(display string, right bool) error {
 	return nil
 }
 
-func (f *fakeOrders) hide(pid int) error   { f.app(pid); f.calls <- "hide"; return nil }
-func (f *fakeOrders) unhide(pid int) error { f.app(pid); f.calls <- "unhide"; return nil }
+func (f *fakeOrders) hide(pid int) error   { f.app(pid); f.calls <- "hide"; return f.appErr }
+func (f *fakeOrders) unhide(pid int) error { f.app(pid); f.calls <- "unhide"; return f.appErr }
 
 func (f *fakeOrders) app(pid int) {
 	f.mu.Lock()
@@ -915,5 +916,45 @@ func TestRestoreAnAppHideUnconfirmedWithinTheStepTimeoutIsReportedUnconfirmed(t 
 	if len(rep.Steps) != 1 || rep.Steps[0].Name != "hide" || rep.Steps[0].Confirmed != 0 ||
 		!reflect.DeepEqual(rep.Steps[0].UnconfirmedApps, []int{11}) {
 		t.Fatalf("report %+v, want one hide step leaving B (11) unconfirmed", rep)
+	}
+}
+
+// A hide macOS does not take is reported unconfirmed at once, a failed
+// restore, without waiting out the step's timeout.
+func TestRestoreAnAppHideMacOSDoesNotTakeIsReportedUnconfirmedAtOnce(t *testing.T) {
+	pending(t)
+	b, o, out, cancel := startRestorer(t, 10*time.Second)
+	defer cancel()
+	o.appErr = errors.New("not delivered")
+	p := twoWindows()
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Apps: []arrangement.AppDecision{appRestore(running(appB, 11), true)}})
+	expectEvent(t, out, RestoreStarted{}, time.Second)
+	order(t, o, "hide")
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
+	if len(rep.Steps) != 1 || rep.Steps[0].Name != "hide" || rep.Steps[0].Confirmed != 0 ||
+		!reflect.DeepEqual(rep.Steps[0].UnconfirmedApps, []int{11}) {
+		t.Fatalf("report %+v, want one hide step leaving B (11) unconfirmed", rep)
+	}
+}
+
+// A restore cancelled during its windows' steps hides no app: the hide comes
+// after the last window step, and a cancel stops the steps still to run.
+func TestRestoreCancelledDuringItsWindowsStepsHidesNoApp(t *testing.T) {
+	pending(t)
+	b, o, out, cancel := startRestorer(t, time.Second)
+	defer cancel()
+	req := hiddenRestore()
+	req.Apps = []arrangement.AppDecision{appRestore(running(appB, 11), true)}
+	b.Publish(req)
+	expectEvent(t, out, RestoreStarted{}, time.Second)
+	order(t, o, "move")
+	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
+	if !rep.Cancelled || stepNames(rep) != "stage" {
+		t.Fatalf("report %+v, want cancelled after the stage step", rep)
+	}
+	noOrder(t, o, 50*time.Millisecond)
+	if pids := o.appPIDs(); len(pids) != 0 {
+		t.Fatalf("hid or showed pids %v after the cancel, want none", pids)
 	}
 }
