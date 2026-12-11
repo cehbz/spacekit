@@ -43,7 +43,13 @@ func (c Change) Restores() ([]Decision, []AppDecision) {
 			ws = append(ws, d)
 		}
 	}
-	return ws, nil
+	var apps []AppDecision
+	for _, d := range c.Apps {
+		if d.Kind == Restore {
+			apps = append(apps, d)
+		}
+	}
+	return ws, apps
 }
 
 // FailUnorderable makes each window restore that orderable rejects a failed

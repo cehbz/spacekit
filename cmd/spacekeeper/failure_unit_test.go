@@ -77,7 +77,7 @@ func TestReconcileFailureReachesBothLogs(t *testing.T) {
 	st, db := faultyStore(t)
 	m := idleModel(st, 7, &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)})
 	execSQL(t, db, `ALTER TABLE arrangement RENAME TO arrangement_gone`)
-	m.reconcile("startup", nil, false, nil)
+	m.reconcile("startup", nil, nil, false, nil)
 	reachedBoth(t, file, u, "reconcile (startup) failed: ")
 }
 
@@ -94,10 +94,10 @@ func TestTitlesFailureReachesBothLogs(t *testing.T) {
 	file, u := captureFailures(t)
 	st, db := faultyStore(t)
 	m := idleModel(st, 7, &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)})
-	m.reconcile("startup", nil, false, nil)
+	m.reconcile("startup", nil, nil, false, nil)
 	m.pic.settled = map[uint32]string{1: "uno"}
 	execSQL(t, db, `CREATE TRIGGER no_titles BEFORE UPDATE OF title ON window BEGIN SELECT RAISE(ABORT, 'titles refused'); END`)
-	m.reconcile("window settled", []uint32{1}, false, nil)
+	m.reconcile("window settled", []uint32{1}, nil, false, nil)
 	reachedBoth(t, file, u, "reconcile (window settled): titles: ")
 }
 

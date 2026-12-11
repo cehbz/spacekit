@@ -65,7 +65,6 @@ func TestAgentAKindSettledByTheFullReadReconcilesThatWindow(t *testing.T) {
 // The wired agent: an app's hide notification reaches Current and then the
 // model, and the user's hide moves the app's hidden target.
 func TestAgentAHideNotificationMovesTheAppsHiddenTarget(t *testing.T) {
-	pending(t)
 	b := bus.New()
 	st := tempStore(t)
 	out := b.Subscribe("t", TargetChanged{})

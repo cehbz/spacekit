@@ -42,3 +42,46 @@ type AppDecision struct {
 	Seen AppSeen
 	Want bool // Restore, Failed: the hidden target
 }
+
+// ReconcileApps compares the hidden state of each of look's apps with its
+// hidden target (DESIGN.md, Reconcile), as Reconcile does a window's place;
+// recorded holds their targets, matched by app. An app with no target is
+// adopted as it is. An app at its target is clean (a decision only when it
+// was dirty). An app off target for a system cause is dirty and restored,
+// whatever an earlier restore did. An app off target whose hidden state
+// changed in Current behind this reconciliation, with no system cause,
+// changed for the user, even when it is dirty with a failed restore: the
+// target follows it and the mark clears. With no such change, a dirty app
+// off target is restored when no restore has tried it yet or on a fresh
+// cause (look.Retry), and is otherwise a failed restore: the target stays.
+// Any other app off target changed for the user.
+func (look Look) ReconcileApps(recorded []AppRecorded) []AppDecision {
+	byApp := make(map[string]AppRecorded, len(recorded))
+	for _, r := range recorded {
+		byApp[r.key()] = r
+	}
+	var out []AppDecision
+	for _, s := range look.Apps {
+		r, known := byApp[s.key()]
+		restore := AppDecision{Kind: Restore, Seen: s, Want: r.Hidden}
+		switch {
+		case !known || !r.Targeted:
+			out = append(out, AppDecision{Kind: Adopt, Seen: s})
+		case r.Hidden == s.Hidden:
+			if r.Dirty {
+				out = append(out, AppDecision{Kind: Clean, Seen: s})
+			}
+		case look.AppSystem[s.PID]:
+			out = append(out, AppDecision{Kind: Dirty, Seen: s}, restore)
+		case look.AppChanged[s.PID]:
+			out = append(out, AppDecision{Kind: Adopt, Seen: s})
+		case r.Dirty && (r.Progress == Untried || look.Retry):
+			out = append(out, restore)
+		case r.Dirty:
+			out = append(out, AppDecision{Kind: Failed, Seen: s, Want: r.Hidden})
+		default:
+			out = append(out, AppDecision{Kind: Adopt, Seen: s})
+		}
+	}
+	return out
+}

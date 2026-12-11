@@ -242,7 +242,6 @@ func TestAChangeWithAnAppDecisionAltersTheRecord(t *testing.T) {
 // A change's restores are the windows it moves or resizes and the apps it
 // hides or shows; a window's restore that orders nothing is none.
 func TestAChangesRestoresAreItsWindowsToMoveOrResizeAndItsAppsToHideOrShow(t *testing.T) {
-	pending(t)
 	move := Decision{Kind: Restore, Seen: saw(1, "S2", full), Want: Placement{Space: "S1", Frame: full}, Move: true}
 	idle := Decision{Kind: Restore, Seen: saw(2, "S1", full)}
 	adopt := Decision{Kind: Adopt, Seen: saw(3, "S1", full)}

@@ -4,7 +4,7 @@ macOS Spaces tools: switch spaces from a mouse's tilt wheel, and keep every wind
 
 ## What
 
-Two programs for Mission Control spaces. `spaceswitch` turns a click of the mouse's tilt wheel into a switch to the previous or next space, with the native slide animation. `spacekeeper` runs as a launchd agent that records where each window belongs for each set of displays, its space and frame or fullscreen on a display, and restores any window the system has moved, so a wake with an external display or a reboot leaves the windows where they were. Both run with System Integrity Protection enabled.
+Two programs for Mission Control spaces. `spaceswitch` turns a click of the mouse's tilt wheel into a switch to the previous or next space, with the native slide animation. `spacekeeper` runs as a launchd agent that records where each window belongs for each set of displays, its space and frame or fullscreen on a display, and restores any window the system has moved, so a wake with an external display or a reboot leaves the windows where they were; it keeps each app hidden or shown as it was left. Both run with System Integrity Protection enabled.
 
 ## Why
 

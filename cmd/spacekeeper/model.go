@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,15 @@ import (
 // with no record is reconciled only once its settled kind is standard, a window
 // bound to a record marked not standard is left alone, and one bound to an
 // unmarked record whose kind settled not standard has its record marked.
+//
+// Each managed app's hidden state is reconciled beside its windows (DESIGN.md,
+// Reconcile): the apps of the windows a reconciliation keeps, the app of a
+// running app whose AppChanged arrives, the apps of a restore when it ends,
+// and on the tick the apps marked dirty with no restore tried. An app's hidden
+// state is its windows' running app's; an app with no window in Current, or
+// whose running app Current does not hold, is not compared. An app's system
+// causes are its first reconciliation in a login at which it is present and
+// its launch during a hold; a display change or a restore is none.
 type model struct {
 	b              *bus.Bus
 	sub            *bus.Subscription
@@ -42,7 +52,9 @@ type model struct {
 	pic            *snapshot
 	hold           struct{ locked, asleep, poweringOff, display, restoring bool }
 	pending        pendingReconcile
-	restoring      []uint32 // the windows of the RestoreWanted in flight
+	restoring      []uint32     // the windows of the RestoreWanted in flight
+	restoringApps  []int        // the running apps of the RestoreWanted in flight, by pid
+	launchedHeld   map[int]bool // running apps launched while locked, asleep or powering off, by pid, until compared
 	displaySettled time.Time
 	grace          time.Duration   // after displays settle, window changes are the display change's
 	lastRestore    map[uint32]bool // the windows of the restore that ended last
@@ -58,9 +70,10 @@ type model struct {
 // the login's first, and the apps with a window at it, which a restarted agent
 // does not know.
 type loginState struct {
-	first   time.Time
-	pending bool
-	present map[arrangement.App]bool
+	first    time.Time
+	pending  bool
+	present  map[arrangement.App]bool
+	compared map[arrangement.App]bool // apps whose hidden state a reconciliation of this login compared
 }
 
 // atLogin reports whether a fresh window of app a reconciled at now is scored
@@ -72,20 +85,47 @@ func (l *loginState) atLogin(a arrangement.App, now time.Time) bool {
 	return l.pending || (!l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin && !l.present[a])
 }
 
+// appAtLogin reports whether a comparison of app a's hidden state at now is
+// its first in the login at which it is present (DESIGN.md, System cause):
+// in the login's first reconciliation, or within store.PresentWithin of it,
+// the first to compare the app. An agent restarted within the login has no
+// first reconciliation's time, so no app's state is the login's.
+func (l *loginState) appAtLogin(a arrangement.App, now time.Time) bool {
+	return !l.compared[a] && (l.pending || (!l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin))
+}
+
 // pendingReconcile is the reconciliations a hold deferred, per window so that
-// each keeps its own cause.
+// each keeps its own cause, and the running apps whose reconciliation it
+// deferred.
 type pendingReconcile struct {
 	cause   string          // the last held cause; "" when nothing is pending
 	all     bool            // a full reconciliation is pending
 	system  bool            // ... and it has a system cause
 	windows map[uint32]bool // narrowed reconciliations pending: window → its change has a system cause
+	apps    map[int]bool    // running apps to reconcile, by pid → its hidden state changed in Current
+}
+
+// addApps adds running apps (pid → its hidden state changed in Current) to
+// the pending reconciliations; a change is not lost to a later entry without
+// one.
+func (p *pendingReconcile) addApps(apps map[int]bool) {
+	if len(apps) == 0 {
+		return
+	}
+	if p.apps == nil {
+		p.apps = make(map[int]bool, len(apps))
+	}
+	for pid, changed := range apps {
+		p.apps[pid] = p.apps[pid] || changed
+	}
 }
 
 // newModel subscribes at once.
 func newModel(b *bus.Bus, st *store.Store, cfg config) *model {
 	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, restoreGrace: restoreGrace,
-		logins: map[int64]*loginState{},
+		logins: map[int64]*loginState{}, launchedHeld: map[int]bool{},
 		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, RestoreEnded{}, Tick{},
+			AppChanged{}, event.AppLaunched{},
 			event.SessionLocked{}, event.SessionUnlocked{}, event.ScreensSlept{}, event.ScreensWoke{},
 			event.SystemSleeping{}, event.SystemWoke{}, event.PoweringOff{})}
 }
@@ -111,14 +151,22 @@ func (m *model) handle(e event.Event) {
 		m.pic = e.Current
 		if !m.started {
 			m.started = true
-			m.reconcile("startup", nil, false, nil)
+			m.reconcile("startup", nil, nil, false, nil)
 		}
 	case WindowQuiet:
-		m.reconcile("window settled", []uint32{e.Window}, time.Since(m.displaySettled) < m.grace, nil)
+		m.reconcile("window settled", []uint32{e.Window}, nil, time.Since(m.displaySettled) < m.grace, nil)
+	case AppChanged:
+		m.reconcile("app changed", []uint32{}, map[int]bool{e.PID: true}, false, nil)
+	case event.AppLaunched:
+		// No user launches an app while the session is locked, asleep or
+		// powering off (DESIGN.md, System cause).
+		if m.hold.locked || m.hold.asleep || m.hold.poweringOff {
+			m.launchedHeld[e.PID] = true
+		}
 	case DisplayQuiet:
 		m.hold.display = false
 		m.displaySettled = time.Now()
-		m.reconcile("display settled", nil, true, nil)
+		m.reconcile("display settled", nil, nil, true, nil)
 	case Tick:
 		m.reconcileMarked()
 	case DisplayBurstBegan:
@@ -129,8 +177,8 @@ func (m *model) handle(e event.Event) {
 		// published each before the WindowChanged the restorer read it
 		// from.
 		m.hold.restoring = false
-		ids := m.restoring
-		m.restoring = nil
+		ids, pids := m.restoring, m.restoringApps
+		m.restoring, m.restoringApps = nil, nil
 		m.restoreEnded = time.Now()
 		m.lastRestore = make(map[uint32]bool, len(ids))
 		for _, id := range ids {
@@ -143,8 +191,9 @@ func (m *model) handle(e event.Event) {
 			for _, id := range ids {
 				m.pending.windows[id] = true
 			}
-		} else if len(ids) > 0 { // nil would reconcile all
-			m.reconcile("restore ended", ids, true, nil)
+			m.pending.addApps(unchanged(pids))
+		} else if len(ids)+len(pids) > 0 { // nil would reconcile all
+			m.reconcile("restore ended", append([]uint32{}, ids...), unchanged(pids), true, nil)
 		}
 		m.release()
 	case event.SessionLocked:
@@ -153,23 +202,24 @@ func (m *model) handle(e event.Event) {
 		m.hold.locked = false
 		m.release()
 	case event.ScreensSlept, event.SystemSleeping:
-		m.reconcile(event.Name(e), nil, false, nil)
+		m.reconcile(event.Name(e), nil, nil, false, nil)
 		m.hold.asleep = true
 	case event.ScreensWoke, event.SystemWoke:
 		m.hold.asleep = false
 		m.release()
 	case event.PoweringOff:
-		m.reconcile(event.Name(e), nil, false, nil)
+		m.reconcile(event.Name(e), nil, nil, false, nil)
 		m.hold.poweringOff = true
 		log.Printf("holding reconciliations until exit")
 	}
 }
 
 // reconcileMarked reconciles, as the system's, the windows in Current that are
-// marked dirty with no restore tried (the dirty command, undo): the explicit
+// marked dirty with no restore tried (the dirty command, undo), and the
+// running apps that own the windows of the apps so marked: the explicit
 // instruction to restore them. Nothing marked, nothing reconciled; an
-// unmanaged app's marked window is left alone, as every reconciliation leaves
-// it. A held model skips the tick: Current may show a display set mid-change,
+// unmanaged app's marked window or app is left alone, as every reconciliation
+// leaves it. A held model skips the tick: Current may show a display set mid-change,
 // and the reconciliation that ends the hold restores marked windows anyway.
 func (m *model) reconcileMarked() {
 	if m.held() {
@@ -200,13 +250,38 @@ func (m *model) reconcileMarked() {
 		failures.fail(failf("reconcile (tick) failed: %v", err))
 		return
 	}
-	var ids []uint32
+	ids := []uint32{}
 	for _, s := range managed {
 		ids = append(ids, s.Binding)
 	}
-	if len(ids) > 0 {
-		m.reconcile("tick", ids, true, nil)
+	apps, err := m.st.DirtyUntriedApps()
+	if err != nil {
+		failures.fail(failf("reconcile (tick) failed: %v", err))
+		return
 	}
+	dirtyApp := make(map[arrangement.App]bool, len(apps))
+	for _, a := range apps {
+		dirtyApp[a] = true
+	}
+	var pids []int
+	for _, s := range seenWindows(m.pic) {
+		if dirtyApp[s.App] && !slices.Contains(pids, s.PID) {
+			pids = append(pids, s.PID)
+		}
+	}
+	if len(ids)+len(pids) > 0 {
+		m.reconcile("tick", ids, unchanged(pids), true, nil)
+	}
+}
+
+// unchanged names running apps to reconcile whose hidden state no change in
+// Current is behind: a restore's, or the tick's.
+func unchanged(pids []int) map[int]bool {
+	out := make(map[int]bool, len(pids))
+	for _, pid := range pids {
+		out[pid] = false
+	}
+	return out
 }
 
 func (m *model) held() bool {
@@ -223,27 +298,31 @@ func (m *model) release() {
 	p := m.pending
 	m.pending = pendingReconcile{}
 	if p.all {
-		m.reconcile(p.cause+" (held)", nil, p.system, p.windows)
+		m.reconcile(p.cause+" (held)", nil, p.apps, p.system, p.windows)
 		return
 	}
 	ids := make([]uint32, 0, len(p.windows))
 	for id := range p.windows {
 		ids = append(ids, id)
 	}
-	m.reconcile(p.cause+" (held)", ids, false, p.windows)
+	m.reconcile(p.cause+" (held)", ids, p.apps, false, p.windows)
 }
 
-// reconcile compares Current's windows (only these ids when given) with Target
-// and applies the outcome. system says the change behind this reconciliation is
+// reconcile compares Current's windows (only these ids when given) with Target,
+// and the hidden state of the apps of the windows it keeps and of the running
+// apps given (pid → its hidden state changed in Current behind this
+// reconciliation) with their hidden targets, and applies the outcome; only nil
+// compares every window. system says the change behind this reconciliation is
 // the system's (display change, restore); also names windows whose change is the
 // system's; a window bound during it, or in a restore that ended within restoreGrace,
 // is the system's in any case. A full reconciliation with a system cause is a
 // display settle, live or released from a hold: a fresh cause, so a window
 // whose restore failed is restored again. A held reconciliation is recorded per window,
 // and a system cause is not made the user's by a later held one.
-func (m *model) reconcile(cause string, only []uint32, system bool, also map[uint32]bool) {
+func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system bool, also map[uint32]bool) {
 	if m.held() {
 		m.pending.cause = cause
+		m.pending.addApps(apps)
 		if only == nil {
 			m.pending.all = true
 			m.pending.system = m.pending.system || system
@@ -258,7 +337,11 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 		return
 	}
 	if only == nil {
-		m.pending = pendingReconcile{} // a full reconciliation covers any deferred cause
+		// A full reconciliation covers any deferred cause, keeping the
+		// deferred running apps' changes.
+		m.pending.addApps(apps)
+		apps = m.pending.apps
+		m.pending = pendingReconcile{}
 	}
 	all := seenWindows(m.pic)
 	session, now := m.session(), m.now()
@@ -314,9 +397,23 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 			sys[s.Binding] = true
 		}
 	}
-	look := arrangement.Look{Arr: arr, Session: session, At: now, Cause: cause, Windows: seen, System: sys, Retry: only == nil && system}
+	look := arrangement.Look{Arr: arr, Session: session, At: now, Cause: cause, Windows: seen, System: sys, Retry: only == nil && system,
+		Apps: m.appsOf(cause, all, seen, apps), AppChanged: apps, AppSystem: map[int]bool{}}
+	appRecorded := make([]arrangement.AppRecorded, 0, len(look.Apps))
+	for _, a := range look.Apps {
+		r, err := m.st.AppTarget(a.App)
+		if err != nil {
+			fail(fmt.Errorf("hidden target of %s: %w", a.Name, err))
+			return
+		}
+		appRecorded = append(appRecorded, r)
+		if m.launchedHeld[a.PID] || login.appAtLogin(a.App, now) {
+			look.AppSystem[a.PID] = true
+		}
+	}
 	ch := look.Reconcile(recorded)
 	ch.Windows = append(marks, ch.Windows...)
+	ch.Apps = look.ReconcileApps(appRecorded)
 	saved, err := m.st.Spaces(arr)
 	if err != nil {
 		fail(err)
@@ -334,23 +431,80 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 		return
 	}
 	m.logins[session.Unix()].pending = false
+	if login.compared == nil {
+		login.compared = map[arrangement.App]bool{}
+	}
+	for _, a := range look.Apps {
+		login.compared[a.App] = true
+		delete(m.launchedHeld, a.PID)
+	}
 	// Every window's settled title, not only the reconciled ones': a title
 	// settled by a validation read has no event of its own to reconcile it.
 	if err := m.st.RefreshTitles(session, m.settledSeen(all)); err != nil {
 		failures.fail(failf("reconcile (%s): titles: %v", cause, err))
 	}
-	if len(ch.Windows) > 0 {
+	if len(ch.Windows)+len(ch.Apps) > 0 {
 		m.b.Publish(TargetChanged{Stamp: event.Now(), Change: ch})
 	}
 	logDecisions(cause, ch.Windows)
-	if len(restores) > 0 {
+	logAppDecisions(cause, ch.Apps)
+	if len(restores)+len(appRestores) > 0 {
 		m.hold.restoring = true
 		m.restoring = m.restoring[:0]
 		for _, d := range restores {
 			m.restoring = append(m.restoring, d.Seen.Binding)
 		}
+		m.restoringApps = m.restoringApps[:0]
+		for _, d := range appRestores {
+			m.restoringApps = append(m.restoringApps, d.Seen.PID)
+		}
 		m.b.Publish(RestoreWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: restores, Apps: appRestores})
 	}
+}
+
+// appsOf is the apps a reconciliation compares (DESIGN.md, Reconcile): the
+// apps of the windows it keeps (seen) and the apps of the running apps given
+// by pid, each as the running app that owns its windows in all, the managed
+// windows in Current, with the hidden state Current holds for it. A running
+// app with no window in all names no app, so a windowless process never
+// moves an app's hidden target. An app whose running app Current does not
+// hold is not compared, its hidden state unknown; nor is one whose windows
+// two running apps own, which is reported as a failure.
+func (m *model) appsOf(cause string, all, seen []arrangement.Seen, pids map[int]bool) []arrangement.AppSeen {
+	want := map[arrangement.App]bool{}
+	for _, s := range seen {
+		want[s.App] = true
+	}
+	owners := map[arrangement.App][]int{}
+	var order []arrangement.App
+	for _, s := range all {
+		if _, given := pids[s.PID]; given {
+			want[s.App] = true
+		}
+		if _, listed := owners[s.App]; !listed {
+			order = append(order, s.App)
+		}
+		if !slices.Contains(owners[s.App], s.PID) {
+			owners[s.App] = append(owners[s.App], s.PID)
+		}
+	}
+	var out []arrangement.AppSeen
+	for _, a := range order {
+		if !want[a] {
+			continue
+		}
+		ps := owners[a]
+		if len(ps) > 1 {
+			failures.fail(failf("reconcile (%s): %s has running apps %v owning its windows; its hidden state is not compared", cause, a.Name, ps))
+			continue
+		}
+		held, ok := m.pic.apps[ps[0]]
+		if !ok {
+			continue
+		}
+		out = append(out, arrangement.AppSeen{RunningApp: arrangement.RunningApp{App: a, PID: ps[0]}, Hidden: held.Hidden})
+	}
+	return out
 }
 
 // orderable reports whether the restorer can carry out a restore: a fullscreen
