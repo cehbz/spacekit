@@ -16,8 +16,13 @@ type Change struct {
 }
 
 // Alters reports whether recording the change alters the record: any
-// decision but a window's restore that orders nothing.
+// decision but a window's restore that orders nothing. Every app decision
+// alters it: an app's restore always orders a hide or a show, so it records
+// the attempt.
 func (c Change) Alters() bool {
+	if len(c.Apps) > 0 {
+		return true
+	}
 	for _, d := range c.Windows {
 		if d.Kind != Restore {
 			return true

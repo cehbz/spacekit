@@ -1,6 +1,7 @@
 // Package store keeps the arrangement model in SQLite: windows and their
-// bindings, one arrangement per display set, system-versioned placements,
-// dirty windows, the journal of changes and events, and the event stream.
+// bindings, one arrangement per display set, system-versioned placements and
+// apps' hidden targets, dirty windows and apps, the journal of changes and
+// events, and the event stream.
 package store
 
 import (
@@ -166,6 +167,28 @@ var migrations = []string{
 	  WHERE kind IN ('put wanted', 'put started', 'put ended');
 	UPDATE stream SET payload = replace(payload, '"Cause":"put ended"', '"Cause":"restore ended"')
 	  WHERE payload LIKE '%"Cause":"put ended"%'`,
+	// 13: an app's hidden target, one across every arrangement and versioned
+	// like a placement; dirty apps; and a change's events about apps
+	// (DESIGN.md, Target, Dirty, Change).
+	`CREATE TABLE app_target (
+	  id        INTEGER PRIMARY KEY,
+	  app_id    INTEGER NOT NULL REFERENCES app(id),
+	  hidden    INTEGER NOT NULL,
+	  opened_by INTEGER NOT NULL REFERENCES change(id),
+	  closed_by INTEGER REFERENCES change(id)
+	);
+	CREATE UNIQUE INDEX app_target_current ON app_target(app_id) WHERE closed_by IS NULL;
+	CREATE TABLE app_dirty (
+	  app_id   INTEGER PRIMARY KEY REFERENCES app(id),
+	  progress INTEGER NOT NULL DEFAULT 0,
+	  since    INTEGER NOT NULL REFERENCES change(id)
+	);
+	CREATE TABLE app_event (
+	  id        INTEGER PRIMARY KEY,
+	  change_id INTEGER NOT NULL REFERENCES change(id),
+	  app_id    INTEGER NOT NULL REFERENCES app(id),
+	  kind      TEXT    NOT NULL
+	)`,
 }
 
 func migrate(db *sql.DB, v int) error {
@@ -301,7 +324,59 @@ func (s *Store) Record(c arrangement.Change) error {
 			return err
 		}
 	}
+	for _, d := range c.Apps {
+		if err := applyApp(tx, change, d); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// applyApp records one decision about an app's hidden target, one across
+// every arrangement.
+func applyApp(tx *sql.Tx, change int64, d arrangement.AppDecision) error {
+	app, err := appID(tx, d.Seen.Bundle, d.Seen.Name)
+	if err != nil {
+		return err
+	}
+	switch d.Kind {
+	case arrangement.Adopt:
+		if _, err := tx.Exec(`DELETE FROM app_dirty WHERE app_id = ?`, app); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE app_target SET closed_by = ? WHERE app_id = ? AND closed_by IS NULL`, change, app); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO app_target(app_id, hidden, opened_by) VALUES (?, ?, ?)`, app, d.Seen.Hidden, change); err != nil {
+			return err
+		}
+		return appEvent(tx, change, app, "adopted")
+	case arrangement.Dirty:
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO app_dirty(app_id, progress, since) VALUES (?, 0, ?)`, app, change); err != nil {
+			return err
+		}
+		return appEvent(tx, change, app, "dirty")
+	case arrangement.Clean:
+		if _, err := tx.Exec(`DELETE FROM app_dirty WHERE app_id = ?`, app); err != nil {
+			return err
+		}
+		return appEvent(tx, change, app, "clean")
+	case arrangement.Restore, arrangement.Failed:
+		if _, err := tx.Exec(`UPDATE app_dirty SET progress = ? WHERE app_id = ?`, int(arrangement.Attempted), app); err != nil {
+			return err
+		}
+		kind := "restored"
+		if d.Kind == arrangement.Failed {
+			kind = "failed"
+		}
+		return appEvent(tx, change, app, kind)
+	}
+	return fmt.Errorf("app %s: no record for a decision of kind %d", d.Seen.Name, d.Kind)
+}
+
+func appEvent(tx *sql.Tx, change, app int64, kind string) error {
+	_, err := tx.Exec(`INSERT INTO app_event(change_id, app_id, kind) VALUES (?, ?, ?)`, change, app, kind)
+	return err
 }
 
 func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.Decision) error {
@@ -437,8 +512,9 @@ func event(tx *sql.Tx, change, win int64, kind string) error {
 
 // MarkAllDirty marks dirty, with no restore progress, every window on screen (its id
 // in this login session is among live) that has a placement in the
-// arrangement and whose record is not marked not standard. A window that is
-// gone is not marked: nothing could clean it.
+// arrangement and whose record is not marked not standard, and every app of
+// a window on screen that has a hidden target. A window that is gone is not
+// marked: nothing could clean it.
 // It returns how many windows are dirty.
 func (s *Store) MarkAllDirty(arr int64, session, at time.Time, cause string, live []uint32) (int, error) {
 	tx, err := s.db.Begin()
@@ -465,6 +541,15 @@ func (s *Store) MarkAllDirty(arr int64, session, at time.Time, cause string, liv
 		}
 		if k, _ := res.RowsAffected(); k > 0 {
 			n++
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO app_dirty(app_id, progress, since)
+			SELECT t.app_id, 0, ?1
+			FROM binding b JOIN window w ON w.id = b.window_id
+			JOIN app_target t ON t.app_id = w.app_id AND t.closed_by IS NULL
+			WHERE b.session = ?2 AND b.wid = ?3
+			ON CONFLICT(app_id) DO UPDATE SET progress = 0`, change, session.Unix(), wid); err != nil {
+			return 0, err
 		}
 	}
 	if _, err := tx.Exec(`UPDATE change SET note = ? WHERE id = ?`, fmt.Sprintf("%d windows dirty", n), change); err != nil {
@@ -776,7 +861,59 @@ func (s *Store) events(change int64) ([]Event, error) {
 			return nil, err
 		}
 	}
+	apps, err := s.appEvents(change)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, apps...), nil
+}
+
+// appEvents are a change's events about apps, each with the hidden targets
+// the change closed and opened.
+func (s *Store) appEvents(change int64) ([]Event, error) {
+	rows, err := s.db.Query(`SELECT e.kind, a.name, e.app_id FROM app_event e JOIN app a ON a.id = e.app_id
+		WHERE e.change_id = ? ORDER BY e.id`, change)
+	if err != nil {
+		return nil, err
+	}
+	var out []Event
+	var apps []int64
+	for rows.Next() {
+		e := Event{OfApp: true}
+		var app int64
+		if err := rows.Scan(&e.Kind, &e.App, &app); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, e)
+		apps = append(apps, app)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].FromHidden, err = s.hiddenVersion(`closed_by`, change, apps[i]); err != nil {
+			return nil, err
+		}
+		if out[i].ToHidden, err = s.hiddenVersion(`opened_by`, change, apps[i]); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
+}
+
+// hiddenVersion returns the hidden target of an app that a change closed or
+// opened (column is closed_by or opened_by), or nil.
+func (s *Store) hiddenVersion(column string, change, app int64) (*bool, error) {
+	var hidden bool
+	err := s.db.QueryRow(`SELECT hidden FROM app_target WHERE app_id = ? AND `+column+` = ?`, app, change).Scan(&hidden)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &hidden, nil
 }
 
 // version returns the placement of a window that a change closed or opened
@@ -799,11 +936,13 @@ func (s *Store) version(column string, change, win int64) (*arrangement.Placemen
 	return &p, nil
 }
 
-// Undo reverts a change: the placements it opened and the not-standard marks
-// it set. A window whose placement from that change is still current gets
-// back the one the change closed, or none if it had none, and is dirty so the
-// agent restores it there, unless its record is marked not standard: a marked
-// window is never restored. A window whose placement has changed again since is
+// Undo reverts a change: the placements and hidden targets it opened and the
+// not-standard marks it set. A window whose placement from that change is
+// still current gets back the one the change closed, or none if it had none,
+// and is dirty so the agent restores it there, unless its record is marked
+// not standard: a marked window is never restored. An app whose hidden target
+// from that change is still current gets back the one the change closed, or
+// none, and is dirty. A window or app whose target has changed again since is
 // skipped. A window whose mark is still the change's is unmarked and dirty in
 // every arrangement it has a target in, so the agent reconciles it again. An
 // undo that reverts nothing writes nothing.
@@ -836,6 +975,26 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 			return 0, 0, err
 		}
 		vs = append(vs, v)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, 0, err
+	}
+	type appVersion struct {
+		id, app int64
+		current bool
+	}
+	rows, err = tx.Query(`SELECT id, app_id, closed_by IS NULL FROM app_target WHERE opened_by = ? ORDER BY id`, change)
+	if err != nil {
+		return 0, 0, err
+	}
+	var avs []appVersion
+	for rows.Next() {
+		var v appVersion
+		if err := rows.Scan(&v.id, &v.app, &v.current); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		avs = append(avs, v)
 	}
 	if err := rows.Close(); err != nil {
 		return 0, 0, err
@@ -894,6 +1053,30 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 		}
 		reverted++
 	}
+	for _, v := range avs {
+		if !v.current {
+			skipped++
+			continue
+		}
+		if err := begin(); err != nil {
+			return 0, 0, err
+		}
+		if _, err := tx.Exec(`UPDATE app_target SET closed_by = ? WHERE id = ?`, undo, v.id); err != nil {
+			return 0, 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO app_target(app_id, hidden, opened_by)
+			SELECT app_id, hidden, ? FROM app_target WHERE app_id = ? AND closed_by = ?`, undo, v.app, change); err != nil {
+			return 0, 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO app_dirty(app_id, progress, since) VALUES (?, 0, ?)
+			ON CONFLICT(app_id) DO UPDATE SET progress = 0`, v.app, undo); err != nil {
+			return 0, 0, err
+		}
+		if err := appEvent(tx, undo, v.app, "undone"); err != nil {
+			return 0, 0, err
+		}
+		reverted++
+	}
 	for _, win := range marked {
 		if err := begin(); err != nil {
 			return 0, 0, err
@@ -919,9 +1102,10 @@ func (s *Store) Undo(change int64, at time.Time) (reverted, skipped int, err err
 
 // Prune deletes history older than the cutoff: windows last bound before it
 // whose app has keep windows bound more recently, never a window bound in the
-// current login session; closed placement versions whose closing change
-// predates it, the events of changes that old, and changes nothing refers to
-// any more. It returns the number of closed placement versions deleted.
+// current login session; closed placement and hidden-target versions whose
+// closing change predates it, the events of changes that old, and changes
+// nothing refers to any more. It returns the number of closed versions
+// deleted, placements and hidden targets.
 func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -955,7 +1139,16 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	res, err = tx.Exec(`DELETE FROM app_target WHERE closed_by IN (SELECT id FROM change WHERE at < ?)`, ms)
+	if err != nil {
+		return 0, err
+	}
+	na, _ := res.RowsAffected()
+	n += na
 	if _, err := tx.Exec(`DELETE FROM event WHERE change_id IN (SELECT id FROM change WHERE at < ?)`, ms); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM app_event WHERE change_id IN (SELECT id FROM change WHERE at < ?)`, ms); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec(`DELETE FROM change WHERE at < ?
@@ -963,7 +1156,11 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 		AND id NOT IN (SELECT closed_by FROM placement WHERE closed_by IS NOT NULL)
 		AND id NOT IN (SELECT since FROM dirty)
 		AND id NOT IN (SELECT change_id FROM event)
-		AND id NOT IN (SELECT unkept_by FROM window WHERE unkept_by IS NOT NULL)`, ms); err != nil {
+		AND id NOT IN (SELECT unkept_by FROM window WHERE unkept_by IS NOT NULL)
+		AND id NOT IN (SELECT opened_by FROM app_target)
+		AND id NOT IN (SELECT closed_by FROM app_target WHERE closed_by IS NOT NULL)
+		AND id NOT IN (SELECT since FROM app_dirty)
+		AND id NOT IN (SELECT change_id FROM app_event)`, ms); err != nil {
 		return 0, err
 	}
 	return int(n), tx.Commit()
@@ -1080,7 +1277,44 @@ type Binding struct {
 // AppTarget is app a's hidden target with its dirty mark; Targeted is false
 // while it has none.
 func (s *Store) AppTarget(a arrangement.App) (arrangement.AppRecorded, error) {
-	return arrangement.AppRecorded{App: a}, nil
+	r := arrangement.AppRecorded{App: a}
+	var hidden sql.NullBool
+	var progress sql.NullInt64
+	err := s.db.QueryRow(`SELECT t.hidden, d.progress FROM app
+		LEFT JOIN app_target t ON t.app_id = app.id AND t.closed_by IS NULL
+		LEFT JOIN app_dirty d ON d.app_id = app.id
+		WHERE app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`, a.Bundle, a.Name).Scan(&hidden, &progress)
+	if err == sql.ErrNoRows {
+		return r, nil
+	}
+	if err != nil {
+		return r, err
+	}
+	r.Targeted, r.Hidden = hidden.Valid, hidden.Bool
+	if progress.Valid {
+		r.Dirty, r.Progress = true, arrangement.Progress(progress.Int64)
+	}
+	return r, nil
+}
+
+// DirtyUntriedApps returns the apps marked dirty that no restore has tried
+// yet.
+func (s *Store) DirtyUntriedApps() ([]arrangement.App, error) {
+	rows, err := s.db.Query(`SELECT a.bundle, a.name FROM app_dirty d JOIN app a ON a.id = d.app_id
+		WHERE d.progress = 0 ORDER BY a.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []arrangement.App
+	for rows.Next() {
+		var a arrangement.App
+		if err := rows.Scan(&a.Bundle, &a.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // Step is one decision about a window: its change's time and cause, the

@@ -102,3 +102,30 @@ CREATE TABLE stream (
   payload TEXT    NOT NULL
 );
 CREATE INDEX stream_at ON stream(at);
+
+-- System-versioned hidden targets, one per app across every arrangement: a
+-- row is current while closed_by is NULL.
+CREATE TABLE app_target (
+  id        INTEGER PRIMARY KEY,
+  app_id    INTEGER NOT NULL REFERENCES app(id),
+  hidden    INTEGER NOT NULL,
+  opened_by INTEGER NOT NULL REFERENCES change(id),
+  closed_by INTEGER REFERENCES change(id)
+);
+CREATE UNIQUE INDEX app_target_current ON app_target(app_id) WHERE closed_by IS NULL;
+
+-- The dirty apps, with how far the last restore got.
+CREATE TABLE app_dirty (
+  app_id   INTEGER PRIMARY KEY REFERENCES app(id),
+  progress INTEGER NOT NULL DEFAULT 0,
+  since    INTEGER NOT NULL REFERENCES change(id)
+);
+
+-- What a change did to one app's hidden state: adopted, dirty, restored,
+-- clean, failed, undone.
+CREATE TABLE app_event (
+  id        INTEGER PRIMARY KEY,
+  change_id INTEGER NOT NULL REFERENCES change(id),
+  app_id    INTEGER NOT NULL REFERENCES app(id),
+  kind      TEXT    NOT NULL
+);
