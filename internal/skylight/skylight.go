@@ -182,6 +182,7 @@ CFDataRef sk_window_subroles(int pid, int *axerr, int *subrole);
 // Implemented in app.m.
 CFDataRef sk_running_apps(void);
 int sk_app_hidden(int pid);
+int sk_app_set_hidden(int pid, int hidden);
 */
 import "C"
 
@@ -400,6 +401,25 @@ func AppHidden(pid int) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("app %d: %w", pid, ErrNoApp)
+}
+
+// HideApp asks the app running as pid to hide; its did-hide notification
+// confirms it. An error is a request the app refused or a pid no running
+// app has.
+func HideApp(pid int) error { return setAppHidden(pid, 1) }
+
+// UnhideApp asks the app running as pid to unhide; its did-unhide
+// notification confirms it.
+func UnhideApp(pid int) error { return setAppHidden(pid, 0) }
+
+func setAppHidden(pid int, hidden C.int) error {
+	switch C.sk_app_set_hidden(C.int(pid), hidden) {
+	case 0:
+		return nil
+	case -1:
+		return fmt.Errorf("app %d: %w", pid, ErrNoApp)
+	}
+	return fmt.Errorf("app %d refused the request", pid)
 }
 
 // BundleIDForPID resolves a process's bundle identifier, "" if none.

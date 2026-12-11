@@ -43,8 +43,8 @@ func (liveOrders) exitFullscreen(pid int, wid uint32) error {
 func (liveOrders) switchSpace(display string, right bool) error {
 	return spacekey.StepOn(display, right)
 }
-func (liveOrders) hide(pid int) error   { return nil }
-func (liveOrders) unhide(pid int) error { return nil }
+func (liveOrders) hide(pid int) error   { return skylight.HideApp(pid) }
+func (liveOrders) unhide(pid int) error { return skylight.UnhideApp(pid) }
 
 // target is what a step expects Current to report for one window: the
 // space it should be on, the frame it should have, the display whose
@@ -72,21 +72,26 @@ func (t target) confirmedBy(c WindowChanged) bool {
 
 // wants is what a step's orders should bring about, each confirmed by one
 // of the screen's events: windows at their targets (WindowChanged), displays
-// showing a space (shows) or no longer showing one (leaves), by SpaceShown.
-// unplaced and unswitched are the windows and displays the step could not
-// order: they fail at once.
+// showing a space (shows) or no longer showing one (leaves), by SpaceShown,
+// and running apps hidden or shown (apps, by pid: the hidden state wanted),
+// by AppChanged. unplaced, unswitched and unordered are the windows,
+// displays and apps the step could not order: they fail at once.
 type wants struct {
 	windows    map[uint32]target
 	shows      map[string]uint64
 	leaves     map[string]uint64
+	apps       map[int]bool
 	unplaced   []uint32
 	unswitched []string
+	unordered  []int
 }
 
-func (w wants) pending() bool { return len(w.windows)+len(w.shows)+len(w.leaves) > 0 }
+func (w wants) pending() bool { return len(w.windows)+len(w.shows)+len(w.leaves)+len(w.apps) > 0 }
 
 // empty reports whether the step neither ordered nor failed anything.
-func (w wants) empty() bool { return !w.pending() && len(w.unplaced)+len(w.unswitched) == 0 }
+func (w wants) empty() bool {
+	return !w.pending() && len(w.unplaced)+len(w.unswitched)+len(w.unordered) == 0
+}
 
 // confirm takes off what e confirms and reports whether it confirmed anything.
 func (w wants) confirm(e event.Event) bool {
@@ -103,6 +108,11 @@ func (w wants) confirm(e event.Event) bool {
 		}
 		if s, ok := w.leaves[e.Display]; ok && s != e.Space {
 			delete(w.leaves, e.Display)
+			return true
+		}
+	case AppChanged:
+		if hidden, ok := w.apps[e.PID]; ok && hidden == e.Hidden {
+			delete(w.apps, e.PID)
 			return true
 		}
 	}
@@ -136,7 +146,7 @@ type restorer struct {
 // other timings in watch.go.
 func newRestorer(b *bus.Bus, o orders, onMain func(func())) *restorer {
 	return &restorer{b: b, o: o, onMain: onMain, deadline: stepTimeout,
-		sub: b.Subscribe("restorer", RestoreWanted{}, WindowChanged{}, SpaceShown{}, CurrentChanged{}, DisplayBurstBegan{})}
+		sub: b.Subscribe("restorer", RestoreWanted{}, WindowChanged{}, SpaceShown{}, AppChanged{}, CurrentChanged{}, DisplayBurstBegan{})}
 }
 
 func (p *restorer) run(ctx context.Context) {
@@ -154,6 +164,29 @@ func (p *restorer) run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// appStep hides or shows the running app of each decision, to its hidden
+// target, and expects each running app's change in Current to that state
+// (DESIGN.md, Restore).
+func appStep(name string, ds []arrangement.AppDecision) step {
+	return step{name: name, issue: func(o orders, _ *snapshot) wants {
+		w := wants{apps: map[int]bool{}}
+		for _, d := range ds {
+			pid := d.Seen.PID
+			order := o.unhide
+			if d.Want {
+				order = o.hide
+			}
+			if err := order(pid); err != nil {
+				log.Printf("%s %s (pid %d): %v", name, d.Seen.Name, pid, err)
+				w.unordered = append(w.unordered, pid)
+				continue
+			}
+			w.apps[pid] = d.Want
+		}
+		return w
+	}}
 }
 
 // moves orders each group of windows to its space and expects each there.
@@ -369,12 +402,28 @@ func indexOf(ids []uint64, id uint64) int {
 	return -1
 }
 
+// restore carries out one request: the apps to be shown are shown first,
+// since a window's steps may need its app shown, then the windows' steps,
+// and the apps to be hidden are hidden last.
 func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 	p.cur = req.Current
 	steps, fullscreens, exits := plan(req)
+	var show, hide []arrangement.AppDecision
+	for _, d := range req.Apps {
+		if d.Want {
+			hide = append(hide, d)
+		} else {
+			show = append(show, d)
+		}
+	}
 	p.b.Publish(RestoreStarted{Stamp: event.Now(), Windows: len(req.Decisions)})
 	var rep RestoreEnded
-	p.runSteps(ctx, steps, &rep)
+	if len(show) > 0 {
+		p.runSteps(ctx, []step{appStep("show", show)}, &rep)
+	}
+	if !rep.Cancelled {
+		p.runSteps(ctx, steps, &rep)
+	}
 	for _, d := range exits {
 		if rep.Cancelled || (len(rep.Steps) > 0 && p.cancelledBeforeOrder(ctx)) {
 			rep.Cancelled = true
@@ -407,6 +456,9 @@ func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 		}
 		p.runSteps(ctx, fullscreenSteps(p.cur, d), &rep)
 	}
+	if len(hide) > 0 && !rep.Cancelled {
+		p.runSteps(ctx, []step{appStep("hide", hide)}, &rep)
+	}
 	rep.Stamp = event.Now()
 	log.Print(rep.String())
 	p.b.Publish(rep)
@@ -434,7 +486,7 @@ func (p *restorer) runSteps(ctx context.Context, steps []step, rep *RestoreEnded
 			}
 			res := p.await(ctx, s.name, want, rep)
 			rep.Steps = append(rep.Steps, res)
-			failed := len(res.Unconfirmed)+len(res.Unswitched) > 0
+			failed := len(res.Unconfirmed)+len(res.Unswitched)+len(res.UnconfirmedApps) > 0
 			complete = !failed
 			if rep.Cancelled || (s.required && failed) {
 				return false
@@ -496,6 +548,11 @@ wait:
 		res.Unswitched = append(res.Unswitched, d)
 	}
 	sort.Strings(res.Unswitched)
+	res.UnconfirmedApps = append(res.UnconfirmedApps, want.unordered...)
+	for pid := range want.apps {
+		res.UnconfirmedApps = append(res.UnconfirmedApps, pid)
+	}
+	sort.Ints(res.UnconfirmedApps)
 	return res
 }
 

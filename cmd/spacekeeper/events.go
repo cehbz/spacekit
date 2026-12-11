@@ -118,7 +118,7 @@ func (p RestoreEnded) String() string {
 	var parts []string
 	for _, s := range p.Steps {
 		part := fmt.Sprintf("%s %d confirmed in %s", s.Name, s.Confirmed, s.Took.Round(time.Millisecond))
-		if n := len(s.Unconfirmed) + len(s.Unswitched); n > 0 {
+		if n := len(s.Unconfirmed) + len(s.Unswitched) + len(s.UnconfirmedApps); n > 0 {
 			part += fmt.Sprintf(", %d unconfirmed", n)
 		}
 		parts = append(parts, part)
