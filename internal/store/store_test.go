@@ -1594,3 +1594,34 @@ func TestMarkAllDirtyMarksTheAppsOfWindowsOnScreenThatHaveAHiddenTarget(t *testi
 		t.Fatalf("Other, with no window on screen, after dirty: %+v, %v; want it clean", got, err)
 	}
 }
+
+// An app's hidden target is versioned like a window's targets: a version
+// closed long ago is pruned with the change that closed it, the events older
+// than the cutoff go, and the current version and the change that opened it
+// stay.
+func TestPruneDropsAnAppsOldHiddenTargetsAndKeepsItsCurrentOne(t *testing.T) {
+	pending(t)
+	s := open(t)
+	arr := arrangementWith(t, s, "D1", "S1")
+	old := t0.Add(-100 * 24 * time.Hour)
+	recordApps(t, s, arr, old, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(false)})
+	recordApps(t, s, arr, old.Add(time.Hour), arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(true)})
+
+	n, err := s.Prune(t0.Add(-90*24*time.Hour), session, 1)
+	if err != nil || n != 1 {
+		t.Fatalf("Prune = %d, %v; want the one closed hidden-target version", n, err)
+	}
+	if got := appTarget(t, s); !got.Targeted || !got.Hidden {
+		t.Fatalf("the current hidden target survives: %+v", got)
+	}
+	j, err := s.Journal(10)
+	if err != nil || len(j) != 1 {
+		t.Fatalf("Journal = %d entries, %v; want only the change the current target was opened by", len(j), err)
+	}
+	if ev := j[0].Events; len(ev) != 0 {
+		t.Fatalf("events older than the cutoff are deleted, as a window's are: %+v", ev)
+	}
+	if again, _ := s.Prune(t0.Add(-90*24*time.Hour), session, 1); again != 0 {
+		t.Fatalf("a second prune finds nothing: %d", again)
+	}
+}
