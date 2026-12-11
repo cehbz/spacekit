@@ -57,7 +57,7 @@ func (p *pruner) prune(now time.Time) {
 	if n, err := p.st.Prune(now.Add(-retention), loginTime(), p.keep); err != nil {
 		failures.fail(failf("prune failed: %v", err))
 	} else if n > 0 {
-		log.Printf("pruned %d placement version(s) older than %d days", n, int(retention.Hours()/24))
+		log.Printf("pruned %d target version(s) older than %d days", n, int(retention.Hours()/24))
 	}
 	if n, err := p.st.PruneStream(now.Add(-streamRetention)); err != nil {
 		failures.fail(failf("prune stream failed: %v", err))

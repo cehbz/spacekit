@@ -227,7 +227,6 @@ func runningA(hidden bool) AppSeen {
 // adopted, the app marked dirty or clean, a hide or show tried or failed.
 // A window's restore that orders nothing alters nothing.
 func TestAChangeWithAnAppDecisionAltersTheRecord(t *testing.T) {
-	pending(t)
 	idle := Decision{Kind: Restore, Seen: saw(1, "S1", full)} // nothing to move or resize
 	if (Change{Windows: []Decision{idle}}).Alters() {
 		t.Fatal("a change whose only decision is a restore ordering nothing alters the record")

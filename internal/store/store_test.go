@@ -1407,7 +1407,6 @@ func appTarget(t *testing.T, s *Store) arrangement.AppRecorded {
 // A Change's app decisions are recorded under the change, with its time and
 // cause, also when it decides nothing about a window.
 func TestRecordRecordsAChangesAppDecisionsUnderItsTimeAndCause(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "app changed",
@@ -1430,7 +1429,6 @@ func TestRecordRecordsAChangesAppDecisionsUnderItsTimeAndCause(t *testing.T) {
 // An app's hidden target is versioned like a placement: an adopt closes the
 // version it replaces and opens one, and the journal shows both.
 func TestAnAppsHiddenTargetIsVersionedLikeAPlacement(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	recordApps(t, s, arr, t0, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(false)})
@@ -1459,7 +1457,6 @@ func TestAnAppsHiddenTargetIsVersionedLikeAPlacement(t *testing.T) {
 // An app is marked dirty with no restore tried, a restore or a failed restore
 // records the attempt and leaves the target, and clean takes the mark away.
 func TestAnAppIsDirtyRestoredAndCleanLikeAWindow(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	recordApps(t, s, arr, t0, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(true)})
@@ -1493,7 +1490,6 @@ func TestAnAppIsDirtyRestoredAndCleanLikeAWindow(t *testing.T) {
 
 // One reconciliation is one change, its apps' events beside its windows'.
 func TestJournalListsAChangesAppEventsBesideItsWindowEvents(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "startup",
@@ -1522,7 +1518,6 @@ func TestJournalListsAChangesAppEventsBesideItsWindowEvents(t *testing.T) {
 // Undo restores the hidden target a change closed and marks the app dirty
 // with no restore tried, so the agent restores the app.
 func TestUndoRestoresAnAppsHiddenTargetAndMarksItDirty(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	recordApps(t, s, arr, t0, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(false)})
@@ -1547,7 +1542,6 @@ func TestUndoRestoresAnAppsHiddenTargetAndMarksItDirty(t *testing.T) {
 // An app whose hidden target changed again since the change is left alone,
 // as a window whose placement changed again is.
 func TestUndoLeavesAnAppWhoseHiddenTargetChangedAgain(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	recordApps(t, s, arr, t0, arrangement.AppDecision{Kind: arrangement.Adopt, Seen: appSeen(false)})
@@ -1573,7 +1567,6 @@ func TestUndoLeavesAnAppWhoseHiddenTargetChangedAgain(t *testing.T) {
 // window on screen and a hidden target, alongside the windows; an app with
 // no window on screen is left.
 func TestMarkAllDirtyMarksTheAppsOfWindowsOnScreenThatHaveAHiddenTarget(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	adoptNew(t, s, arr, 42, "S1", full) // Example's window, on screen
@@ -1600,7 +1593,6 @@ func TestMarkAllDirtyMarksTheAppsOfWindowsOnScreenThatHaveAHiddenTarget(t *testi
 // than the cutoff go, and the current version and the change that opened it
 // stay.
 func TestPruneDropsAnAppsOldHiddenTargetsAndKeepsItsCurrentOne(t *testing.T) {
-	pending(t)
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	old := t0.Add(-100 * 24 * time.Hour)
