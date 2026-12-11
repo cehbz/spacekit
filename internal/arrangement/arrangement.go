@@ -10,7 +10,7 @@ import (
 )
 
 // Tolerance is the hysteresis band, in points per edge, inside which a frame
-// counts as in place: a difference inside it is neither adopted nor put back.
+// counts as in place: a difference inside it is neither adopted nor restored.
 const Tolerance = 3.0
 
 // Placement is where a window belongs, in one of two forms: a space and a
@@ -41,7 +41,7 @@ func SameFrame(a, b layout.Rect) bool {
 	return near(a.X, b.X) && near(a.Y, b.Y) && near(a.X+a.W, b.X+b.W) && near(a.Y+a.H, b.Y+b.H)
 }
 
-// Progress records whether a put of a dirty window has been attempted, for
+// Progress records whether a restore of a dirty window has been attempted, for
 // the next reconciliation.
 type Progress int
 
@@ -58,7 +58,7 @@ type Recorded struct {
 	Placement
 	Dirty    bool
 	Progress Progress
-	Unkept   bool // the record is marked not standard: the window is neither put nor followed
+	Unkept   bool // the record is marked not standard: the window is neither restored nor followed
 }
 
 // Seen is a window as a look found it.
@@ -71,23 +71,23 @@ type Seen struct {
 
 // Look is one reconciliation's input: the windows in Current to reconcile, and
 // which of them changed for a system cause (a display change, a reappearance
-// after a reboot or relaunch, a put). A window not in System changed for the
+// after a reboot or relaunch, a restore). A window not in System changed for the
 // user.
 type Look struct {
 	Windows []Seen
 	System  map[uint32]bool
-	Retry   bool // a fresh system cause: a window whose put was already attempted is put again rather than reported failed
+	Retry   bool // a fresh system cause: a window whose restore was already attempted is restored again rather than reported failed
 }
 
 type Kind int
 
 const (
-	Adopt  Kind = iota // the target follows the window (no system cause, or no target yet)
-	Dirty              // a system cause moved it: the window is to be put back
-	Clean              // a dirty window is at its target
-	Put                // a dirty window is off target: act where possible
-	Failed             // a put did not take; the target stays, nothing more is tried until the next cause
-	Unkept             // a bound window settled as not standard: its record is marked, and it is neither put nor followed
+	Adopt   Kind = iota // the target follows the window (no system cause, or no target yet)
+	Dirty               // a system cause moved it: the window is to be restored
+	Clean               // a dirty window is at its target
+	Restore             // a dirty window is off target: act where possible
+	Failed              // a restore did not take; the target stays, nothing more is tried until the next cause
+	Unkept              // a bound window settled as not standard: its record is marked, and it is neither restored nor followed
 )
 
 // Decision is what a look means for one window.
@@ -95,18 +95,18 @@ type Decision struct {
 	Kind         Kind
 	Window       int64 // 0: a window never seen before
 	Seen         Seen
-	Want         Placement // Put, Failed: the target
-	Move, Resize bool      // Put: what to do at this reconciliation; a fullscreen target is one Move
+	Want         Placement // Restore, Failed: the target
+	Move, Resize bool      // Restore: what to do at this reconciliation; a fullscreen target is one Move
 }
 
 // Reconcile compares each seen window with its record. A window with no record
 // or no target is adopted where it is. A window at its target is clean (a
-// decision only when it was dirty). A dirty window off target that no put has
+// decision only when it was dirty). A dirty window off target that no restore has
 // tried yet was marked by an explicit instruction (the dirty command, undo, a
-// reappearance) and is put whatever the cause. A window off target changed for
-// a system cause (in look.System) is dirty and put, unless a put was already
-// tried, which is a failed put: the target stays and nothing more is ordered
-// until the next cause; look.Retry is that next cause, and the window is put
+// reappearance) and is restored whatever the cause. A window off target changed for
+// a system cause (in look.System) is dirty and restored, unless a restore was already
+// tried, which is a failed restore: the target stays and nothing more is ordered
+// until the next cause; look.Retry is that next cause, and the window is restored
 // again. A window off target with no system cause moved for the user: the
 // target follows it. Recorded windows the look did not see are left alone.
 func Reconcile(recorded []Recorded, look Look) []Decision {
@@ -127,25 +127,25 @@ func Reconcile(recorded []Recorded, look Look) []Decision {
 				out = append(out, Decision{Kind: Clean, Window: r.Window, Seen: s})
 			}
 		case r.Dirty && r.Progress == Untried:
-			out = append(out, put(r, s))
+			out = append(out, restore(r, s))
 		case !look.System[s.Binding]:
 			out = append(out, Decision{Kind: Adopt, Window: r.Window, Seen: s})
 		case r.Dirty && r.Progress == Attempted && !look.Retry:
 			out = append(out, Decision{Kind: Failed, Window: r.Window, Seen: s, Want: r.Placement})
 		case r.Dirty:
-			out = append(out, put(r, s))
+			out = append(out, restore(r, s))
 		default:
-			out = append(out, Decision{Kind: Dirty, Window: r.Window, Seen: s}, put(r, s))
+			out = append(out, Decision{Kind: Dirty, Window: r.Window, Seen: s}, restore(r, s))
 		}
 	}
 	return out
 }
 
-// put orders a dirty window to its target: a move, a resize or both, or for
-// a fullscreen target one move, which the putter carries out as staging the
+// restore orders a dirty window to its target: a move, a resize or both, or for
+// a fullscreen target one move, which the restorer carries out as staging the
 // window to the display's shown space and setting AXFullScreen.
-func put(r Recorded, s Seen) Decision {
-	d := Decision{Kind: Put, Window: r.Window, Seen: s, Want: r.Placement}
+func restore(r Recorded, s Seen) Decision {
+	d := Decision{Kind: Restore, Window: r.Window, Seen: s, Want: r.Placement}
 	if r.Fullscreen != "" {
 		d.Move = true
 		return d
@@ -154,10 +154,10 @@ func put(r Recorded, s Seen) Decision {
 	return d
 }
 
-// Progress is what a put leaves for the next reconciliation: Attempted once the
+// Progress is what a restore leaves for the next reconciliation: Attempted once the
 // window was moved or resized. ok is false when nothing was done.
 func (d Decision) Progress() (p Progress, ok bool) {
-	if d.Kind == Put && (d.Move || d.Resize) {
+	if d.Kind == Restore && (d.Move || d.Resize) {
 		return Attempted, true
 	}
 	return Untried, false

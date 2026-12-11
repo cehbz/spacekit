@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS change (
   note  TEXT    NOT NULL DEFAULT ''
 );
 
--- What a change did to one window: adopted, bound, dirty, put, clean, failed,
+-- What a change did to one window: adopted, bound, dirty, restored, clean, failed,
 -- unkept, undone; older rows also repaired, released, gave up.
 CREATE TABLE IF NOT EXISTS event (
   id        INTEGER PRIMARY KEY,
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS placement (
 CREATE UNIQUE INDEX IF NOT EXISTS placement_current
   ON placement(window_id, arrangement_id) WHERE closed_by IS NULL;
 
--- The dirty windows, with how far the last put got. Migration 11 renames the
+-- The dirty windows, with how far the last restore got. Migration 11 renames the
 -- table to dirty.
 CREATE TABLE IF NOT EXISTS owed (
   window_id      INTEGER NOT NULL REFERENCES window(id),

@@ -259,8 +259,63 @@ func TestOpenRenamesTheDirtyTableAndRewritesItsOldRows(t *testing.T) {
 	if n := count(t, s, `SELECT COUNT(*) FROM change WHERE cause = 'dirty'`); n != 1 {
 		t.Fatalf("changes with cause dirty = %d, want 1", n)
 	}
-	if v := count(t, s, `PRAGMA user_version`); v != 11 {
-		t.Fatalf("user_version = %d, want 11", v)
+	if v := count(t, s, `PRAGMA user_version`); v != len(migrations) {
+		t.Fatalf("user_version = %d, want %d", v, len(migrations))
+	}
+}
+
+// Opening a version-11 store rewrites what the journal and the stream stored
+// of a restore, which they called a put: the event kind, the change cause,
+// the stream kinds and the cause inside a stream payload.
+func TestOpenRewritesTheOldNamesOfARestore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v11.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() }) // the setup's Fatalf paths
+	db.SetMaxOpenConns(1)
+	qs := append([]string{schemaV0}, migrations[:11]...)
+	qs = append(qs,
+		`PRAGMA user_version = 11`,
+		`INSERT INTO app(id, bundle, name) VALUES (1, 'a.app', 'A')`,
+		`INSERT INTO window(id, app_id, title, first_seen) VALUES (1, 1, 'a', 0)`,
+		`INSERT INTO change(id, at, cause) VALUES (1, 1790000100000, 'put ended')`,
+		`INSERT INTO change(id, at, cause) VALUES (2, 1790000200000, 'window settled')`,
+		`INSERT INTO event(change_id, window_id, kind) VALUES (1, 1, 'put')`,
+		`INSERT INTO event(change_id, window_id, kind) VALUES (2, 1, 'clean')`,
+		`INSERT INTO stream(at, kind, payload) VALUES (1, 'put wanted', '{"Windows":1}')`,
+		`INSERT INTO stream(at, kind, payload) VALUES (2, 'put started', '{}')`,
+		`INSERT INTO stream(at, kind, payload) VALUES (3, 'put ended', '{"Cancelled":false}')`,
+		`INSERT INTO stream(at, kind, payload) VALUES (4, 'target changed', '{"Cause":"put ended","Decisions":[]}')`,
+		`INSERT INTO stream(at, kind, payload) VALUES (5, 'target changed', '{"Cause":"window settled","Decisions":[]}')`)
+	for _, q := range qs {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for q, want := range map[string]int{
+		`SELECT COUNT(*) FROM event WHERE kind = 'restored'`:                                               1,
+		`SELECT COUNT(*) FROM event WHERE kind = 'put'`:                                                    0,
+		`SELECT COUNT(*) FROM event WHERE kind = 'clean'`:                                                  1,
+		`SELECT COUNT(*) FROM change WHERE cause = 'restore ended'`:                                        1,
+		`SELECT COUNT(*) FROM change WHERE cause LIKE 'put%'`:                                              0,
+		`SELECT COUNT(*) FROM change WHERE cause = 'window settled'`:                                       1,
+		`SELECT COUNT(*) FROM stream WHERE kind IN ('restore wanted', 'restore started', 'restore ended')`: 3,
+		`SELECT COUNT(*) FROM stream WHERE kind LIKE 'put%'`:                                               0,
+		`SELECT COUNT(*) FROM stream WHERE payload LIKE '%"Cause":"restore ended"%'`:                       1,
+		`SELECT COUNT(*) FROM stream WHERE payload LIKE '%put%'`:                                           0,
+		`SELECT COUNT(*) FROM stream WHERE payload LIKE '%"Cause":"window settled"%'`:                      1,
+	} {
+		if n := count(t, s, q); n != want {
+			t.Fatalf("%s = %d, want %d", q, n, want)
+		}
 	}
 }
 

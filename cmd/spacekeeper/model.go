@@ -18,14 +18,14 @@ import (
 // model reconciles Current against Target and is the only writer of Target. A
 // WindowQuiet reconciles that window; a DisplayQuiet reconciles every window
 // against the arrangement the displays now form; the first Current reconciles
-// at startup; a PutEnded reconciles the put's windows; a Tick reconciles the
-// windows marked dirty with no put tried (the dirty command, undo). It
+// at startup; a RestoreEnded reconciles the restore's windows; a Tick reconciles the
+// windows marked dirty with no restore tried (the dirty command, undo). It
 // reconciles on the event-kept Current, never on a read. It holds while nothing
 // seen is the user's (locked, asleep, power-off announced), through a display
-// run and while a put runs; a reconciliation that falls inside a hold is taken
+// run and while a restore runs; a reconciliation that falls inside a hold is taken
 // when the hold ends. A change has a system cause within the grace period after
 // displays settled, when the window reappeared and was bound this
-// reconciliation, or when the window was in a put that ended within putGrace;
+// reconciliation, or when the window was in a restore that ended within restoreGrace;
 // any other change is the user's.
 //
 // Only standard windows are kept (DESIGN.md, Window): after binding, a window
@@ -40,14 +40,14 @@ type model struct {
 	session        func() time.Time // the login session's start; tests substitute
 	now            func() time.Time // a reconciliation's time; tests substitute
 	pic            *snapshot
-	hold           struct{ locked, asleep, poweringOff, display, putting bool }
+	hold           struct{ locked, asleep, poweringOff, display, restoring bool }
 	pending        pendingReconcile
-	putting        []uint32 // the windows of the PutWanted in flight
+	restoring      []uint32 // the windows of the RestoreWanted in flight
 	displaySettled time.Time
 	grace          time.Duration   // after displays settle, window changes are the display change's
-	lastPut        map[uint32]bool // the windows of the put that ended last
-	putEnded       time.Time
-	putGrace       time.Duration // after a put ends, its windows' changes are the put's
+	lastRestore    map[uint32]bool // the windows of the restore that ended last
+	restoreEnded   time.Time
+	restoreGrace   time.Duration // after a restore ends, its windows' changes are the restore's
 	started        bool
 	logins         map[int64]*loginState // what this process knows of each login session
 }
@@ -83,9 +83,9 @@ type pendingReconcile struct {
 
 // newModel subscribes at once.
 func newModel(b *bus.Bus, st *store.Store, cfg config) *model {
-	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, putGrace: putGrace,
+	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, restoreGrace: restoreGrace,
 		logins: map[int64]*loginState{},
-		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, PutEnded{}, Tick{},
+		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, RestoreEnded{}, Tick{},
 			event.SessionLocked{}, event.SessionUnlocked{}, event.ScreensSlept{}, event.ScreensWoke{},
 			event.SystemSleeping{}, event.SystemWoke{}, event.PoweringOff{})}
 }
@@ -124,19 +124,19 @@ func (m *model) handle(e event.Event) {
 	case DisplayBurstBegan:
 		m.hold.display = true
 		log.Printf("display change began; reconciliations held")
-	case PutEnded:
-		// Current already carries the put's results: the screen
-		// published each before the WindowChanged the putter read it
+	case RestoreEnded:
+		// Current already carries the restore's results: the screen
+		// published each before the WindowChanged the restorer read it
 		// from.
-		m.hold.putting = false
-		ids := m.putting
-		m.putting = nil
-		m.putEnded = time.Now()
-		m.lastPut = make(map[uint32]bool, len(ids))
+		m.hold.restoring = false
+		ids := m.restoring
+		m.restoring = nil
+		m.restoreEnded = time.Now()
+		m.lastRestore = make(map[uint32]bool, len(ids))
 		for _, id := range ids {
-			m.lastPut[id] = true
+			m.lastRestore[id] = true
 		}
-		if m.pending.cause != "" { // the release reconciles them, as the put's whatever the grace
+		if m.pending.cause != "" { // the release reconciles them, as the restore's whatever the grace
 			if m.pending.windows == nil {
 				m.pending.windows = make(map[uint32]bool, len(ids))
 			}
@@ -144,7 +144,7 @@ func (m *model) handle(e event.Event) {
 				m.pending.windows[id] = true
 			}
 		} else if len(ids) > 0 { // nil would reconcile all
-			m.reconcile("put ended", ids, true, nil)
+			m.reconcile("restore ended", ids, true, nil)
 		}
 		m.release()
 	case event.SessionLocked:
@@ -166,11 +166,11 @@ func (m *model) handle(e event.Event) {
 }
 
 // reconcileMarked reconciles, as the system's, the windows in Current that are
-// marked dirty with no put tried (the dirty command, undo): the explicit
-// instruction to put them back. Nothing marked, nothing reconciled; an
+// marked dirty with no restore tried (the dirty command, undo): the explicit
+// instruction to restore them. Nothing marked, nothing reconciled; an
 // unmanaged app's marked window is left alone, as every reconciliation leaves
 // it. A held model skips the tick: Current may show a display set mid-change,
-// and the reconciliation that ends the hold puts marked windows anyway.
+// and the reconciliation that ends the hold restores marked windows anyway.
 func (m *model) reconcileMarked() {
 	if m.held() {
 		return
@@ -211,7 +211,7 @@ func (m *model) reconcileMarked() {
 
 func (m *model) held() bool {
 	h := m.hold
-	return m.pic == nil || h.locked || h.asleep || h.poweringOff || h.display || h.putting
+	return m.pic == nil || h.locked || h.asleep || h.poweringOff || h.display || h.restoring
 }
 
 // release takes the reconciliations a hold deferred, each window with its own
@@ -235,11 +235,11 @@ func (m *model) release() {
 
 // reconcile compares Current's windows (only these ids when given) with Target
 // and applies the outcome. system says the change behind this reconciliation is
-// the system's (display change, put); also names windows whose change is the
-// system's; a window bound during it, or in a put that ended within putGrace,
+// the system's (display change, restore); also names windows whose change is the
+// system's; a window bound during it, or in a restore that ended within restoreGrace,
 // is the system's in any case. A full reconciliation with a system cause is a
 // display settle, live or released from a hold: a fresh cause, so a window
-// whose put failed is put again. A held reconciliation is recorded per window,
+// whose restore failed is restored again. A held reconciliation is recorded per window,
 // and a system cause is not made the user's by a later held one.
 func (m *model) reconcile(cause string, only []uint32, system bool, also map[uint32]bool) {
 	if m.held() {
@@ -307,10 +307,10 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 		return
 	}
 	seen, marks := m.byKind(seen, recorded)
-	putRecent := time.Since(m.putEnded) < m.putGrace
+	restoreRecent := time.Since(m.restoreEnded) < m.restoreGrace
 	sys := make(map[uint32]bool, len(seen))
 	for _, s := range seen {
-		if system || bound[s.Binding] || also[s.Binding] || (putRecent && m.lastPut[s.Binding]) {
+		if system || bound[s.Binding] || also[s.Binding] || (restoreRecent && m.lastRestore[s.Binding]) {
 			sys[s.Binding] = true
 		}
 	}
@@ -321,20 +321,20 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 		return
 	}
 	resolved := layout.ResolveSpaces(saved, m.pic.displays)
-	var puts []arrangement.Decision
+	var restores []arrangement.Decision
 	for i := range ds {
 		d := &ds[i]
-		if d.Kind != arrangement.Put {
+		if d.Kind != arrangement.Restore {
 			continue
 		}
 		if !m.orderable(*d, resolved) {
-			// nothing to order: a failed put, so the mark records
+			// nothing to order: a failed restore, so the mark records
 			// an attempt and a user move adopts it
 			d.Kind, d.Move, d.Resize = arrangement.Failed, false, false
 			continue
 		}
 		if d.Move || d.Resize {
-			puts = append(puts, *d)
+			restores = append(restores, *d)
 		}
 	}
 	// A title reaches the store only settled; binding and the published
@@ -353,18 +353,18 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 		m.b.Publish(TargetChanged{Stamp: event.Now(), Cause: cause, Decisions: ds})
 	}
 	logDecisions(cause, ds)
-	if len(puts) > 0 {
-		m.hold.putting = true
-		m.putting = m.putting[:0]
-		for _, d := range puts {
-			m.putting = append(m.putting, d.Seen.Binding)
+	if len(restores) > 0 {
+		m.hold.restoring = true
+		m.restoring = m.restoring[:0]
+		for _, d := range restores {
+			m.restoring = append(m.restoring, d.Seen.Binding)
 		}
-		m.b.Publish(PutWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: puts})
+		m.b.Publish(RestoreWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: restores})
 	}
 }
 
-// orderable reports whether the putter can carry out a put: a fullscreen
-// window's display is one Current knows, for the put to step it to the
+// orderable reports whether the restorer can carry out a restore: a fullscreen
+// window's display is one Current knows, for the restore to step it to the
 // window's fullscreen space and take the window out of fullscreen, and the
 // target is a space that resolves in Current, or fullscreen on a display
 // that shows a user space for the window to be staged to.

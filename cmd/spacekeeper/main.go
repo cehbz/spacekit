@@ -1,4 +1,4 @@
-// spacekeeper keeps each window on its space and at its frame, and puts it
+// spacekeeper keeps each window on its space and at its frame, and restores it
 // back after a reboot or a display reconfiguration has scattered it.
 //
 // Read side is SIP-safe SkyLight introspection. Write side is the
@@ -32,7 +32,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage: spacekeeper <command> [flags]
 
 commands:
-  watch     run resident: keep the arrangement and put dirty windows back
+  watch     run resident: keep the arrangement and restore dirty windows
             (the launchd agent)
   inspect [W]
             list every window with its space, the window server's frame and
@@ -43,9 +43,9 @@ commands:
   frames    sample drawn rects against window bounds; run while switching
             spaces
   log       list recent changes to the arrangement and display disturbances
-  undo N    revert change N from the log; the agent puts the windows back
+  undo N    revert change N from the log; the agent restores the windows back
             at its next reconciliation
-  dirty     mark every window dirty; the agent puts the windows back at its
+  dirty     mark every window dirty; the agent restores the windows back at its
             next reconciliation
   place [-space id] W X Y WIDTH HEIGHT
             move or resize window W (needs Accessibility; for on-machine tests)

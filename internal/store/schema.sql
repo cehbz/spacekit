@@ -62,7 +62,7 @@ CREATE TABLE binding (
   PRIMARY KEY (session, wid)
 );
 
--- What a change did to one window: adopted, bound, dirty, put, clean, failed,
+-- What a change did to one window: adopted, bound, dirty, restored, clean, failed,
 -- unkept, undone; older rows also repaired, released, gave up.
 CREATE TABLE event (
   id        INTEGER PRIMARY KEY,
@@ -85,7 +85,7 @@ CREATE TABLE placement (
 CREATE UNIQUE INDEX placement_current
   ON placement(window_id, arrangement_id) WHERE closed_by IS NULL;
 
--- The dirty windows, with how far the last put got.
+-- The dirty windows, with how far the last restore got.
 CREATE TABLE dirty (
   window_id      INTEGER NOT NULL REFERENCES window(id),
   arrangement_id INTEGER NOT NULL REFERENCES arrangement(id),

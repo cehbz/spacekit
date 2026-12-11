@@ -33,7 +33,7 @@ func runAgent(ctx context.Context, b *bus.Bus, st *store.Store, o watchOptions, 
 	sc := newScreen(b, d.reader, d.onMain)
 	sc.send = d.send
 	model := newModel(b, st, o.config)
-	putter := newPutter(b, d.orders, d.onMain)
+	restorer := newRestorer(b, d.orders, d.onMain)
 	pruner := newPruner(b, st, o.config.Keep)
 	var wg sync.WaitGroup
 	start := func(f func(context.Context)) {
@@ -43,7 +43,7 @@ func runAgent(ctx context.Context, b *bus.Bus, st *store.Store, o watchOptions, 
 			f(ctx)
 		}()
 	}
-	for _, run := range []func(context.Context){settler.run, model.run, putter.run, pruner.run, sc.run} {
+	for _, run := range []func(context.Context){settler.run, model.run, restorer.run, pruner.run, sc.run} {
 		start(run)
 	}
 	start(func(ctx context.Context) { runClock(ctx, b, o.interval) })

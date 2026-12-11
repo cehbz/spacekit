@@ -25,10 +25,10 @@ const (
 	// windowSettle debounces window-server window events: a drag reports a
 	// move per frame, with gaps inside a stroke under 300 ms.
 	windowSettle = 500 * time.Millisecond
-	// putGrace: a put's windows stay the put's this long after it ends; the
-	// settler's 500 ms debounce lands a put's last window settle after
-	// PutEnded, and a step waits up to stepTimeout for confirmation.
-	putGrace = 2 * time.Second
+	// restoreGrace: a restore's windows stay the restore's this long after it ends; the
+	// settler's 500 ms debounce lands a restore's last window settle after
+	// RestoreEnded, and a step waits up to stepTimeout for confirmation.
+	restoreGrace = 2 * time.Second
 	// retention is how long history is kept.
 	retention = 90 * 24 * time.Hour
 	// pruneEvery is the number of ticks between prunes (one-minute ticks).
@@ -36,7 +36,7 @@ const (
 	streamRetention = 7 * 24 * time.Hour // how long the raw event stream is kept
 )
 
-// stepTimeout bounds each awaited step of a put.
+// stepTimeout bounds each awaited step of a restore.
 const stepTimeout = 2 * time.Second
 
 type watchOptions struct {
@@ -102,9 +102,9 @@ func placementText(p arrangement.Placement) string {
 }
 
 // logDecisions writes one line per reconciliation that did something, and one line
-// per failed put. A reconciliation that marked records counts them unkept.
+// per failed restore. A reconciliation that marked records counts them unkept.
 func logDecisions(cause string, ds []arrangement.Decision) {
-	var adopted, dirty, put, clean, failed, unkept int
+	var adopted, dirty, restored, clean, failed, unkept int
 	title := func(s arrangement.Seen) string {
 		if len(s.Title) > 24 {
 			return s.Title[:24]
@@ -129,24 +129,24 @@ func logDecisions(cause string, ds []arrangement.Decision) {
 			touch(d.Seen)
 		case arrangement.Clean:
 			clean++
-		case arrangement.Put:
+		case arrangement.Restore:
 			if _, ok := d.Progress(); ok {
-				put++
+				restored++
 				touch(d.Seen)
 			}
 		case arrangement.Failed:
 			failed++
-			failures.fail(titledFailure("put failed: "+d.Seen.App+" | ", title(d.Seen),
+			failures.fail(titledFailure("restore failed: "+d.Seen.App+" | ", title(d.Seen),
 				fmt.Sprintf(" at %s; target %s", placementText(d.Seen.Placement), placementText(d.Want))))
 		case arrangement.Unkept:
 			unkept++
 			touch(d.Seen)
 		}
 	}
-	if adopted+dirty+put+clean+failed+unkept == 0 {
+	if adopted+dirty+restored+clean+failed+unkept == 0 {
 		return
 	}
-	line := fmt.Sprintf("reconcile (%s): adopted %d, dirty %d, put %d, clean %d, failed %d", cause, adopted, dirty, put, clean, failed)
+	line := fmt.Sprintf("reconcile (%s): adopted %d, dirty %d, restored %d, clean %d, failed %d", cause, adopted, dirty, restored, clean, failed)
 	if unkept > 0 {
 		line += fmt.Sprintf(", unkept %d", unkept)
 	}

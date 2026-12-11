@@ -302,7 +302,7 @@ func TestScreenUnlistedAttachKeepsAHeldWindow(t *testing.T) {
 
 // A detach leaves the window in transit: held, on no space, and reconciled by
 // nothing.
-func TestScreenDetachPutsAWindowInTransit(t *testing.T) {
+func TestScreenDetachRestoresAWindowInTransit(t *testing.T) {
 	r := &fakeReader{pic: testPicture()}
 	b, sc, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
@@ -321,7 +321,7 @@ func TestScreenDetachPutsAWindowInTransit(t *testing.T) {
 }
 
 // A fullscreen window detaches from its display's fullscreen space.
-func TestScreenFullscreenDetachPutsAWindowInTransit(t *testing.T) {
+func TestScreenFullscreenDetachRestoresAWindowInTransit(t *testing.T) {
 	p := testPicture()
 	p.fsSpace[300] = "D1"
 	p.fsWindow[3] = "D1"

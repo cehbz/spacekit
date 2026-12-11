@@ -28,7 +28,7 @@ func TestScreenUnlistedReadOfAHeldWindowIsNoTitleRead(t *testing.T) {
 	}
 }
 
-// A read that puts a held window in transit is no read of its title.
+// A read that restores a held window in transit is no read of its title.
 func TestScreenTransitReadIsNoTitleRead(t *testing.T) {
 	r := titledReader()
 	b, _, out := startScreen(t, r, CurrentChanged{})

@@ -106,9 +106,9 @@ func TestReconcileUserMoveToAnotherSpaceMovesTheTarget(t *testing.T) {
 	wantKinds(t, ds, Adopt)
 }
 
-func TestReconcileSystemChangeIsDirtyAndPut(t *testing.T) {
+func TestReconcileSystemChangeIsDirtyAndRestored(t *testing.T) {
 	ds := Reconcile([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1)})
-	wantKinds(t, ds, Dirty, Put)
+	wantKinds(t, ds, Dirty, Restore)
 	if ds[1].Move || !ds[1].Resize || ds[1].Want.Frame != full {
 		t.Fatalf("on the right space at the wrong frame: resize only: %+v", ds[1])
 	}
@@ -117,9 +117,9 @@ func TestReconcileSystemChangeIsDirtyAndPut(t *testing.T) {
 	}
 }
 
-func TestReconcileSystemMoveToAnotherSpaceIsPutBack(t *testing.T) {
+func TestReconcileSystemMoveToAnotherSpaceIsRestored(t *testing.T) {
 	ds := Reconcile([]Recorded{rec(1, "S1", full)}, Look{Windows: []Seen{saw(1, "S2", full)}, System: sys(1)})
-	wantKinds(t, ds, Dirty, Put)
+	wantKinds(t, ds, Dirty, Restore)
 	if !ds[1].Move || ds[1].Resize || ds[1].Want.Space != "S1" {
 		t.Fatalf("want a move back to S1 only, got %+v", ds[1])
 	}
@@ -138,22 +138,22 @@ func TestReconcileDirtyAtTargetIsClean(t *testing.T) {
 	wantKinds(t, ds, Clean)
 }
 
-func TestReconcileDirtyOffTargetIsPut(t *testing.T) {
+func TestReconcileDirtyOffTargetIsRestored(t *testing.T) {
 	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S2", shrunk)}, System: sys(1)})
-	wantKinds(t, ds, Put)
+	wantKinds(t, ds, Restore)
 	if !ds[0].Move || !ds[0].Resize || ds[0].Want != (Placement{Space: "S1", Frame: full}) {
 		t.Fatalf("want move and resize to the target, got %+v", ds[0])
 	}
 }
 
-func TestReconcileFailedPutIsReportedOnce(t *testing.T) {
+func TestReconcileFailedRestoreIsReportedOnce(t *testing.T) {
 	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Attempted)}, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1)})
 	wantKinds(t, ds, Failed)
 	if ds[0].Want != (Placement{Space: "S1", Frame: full}) || ds[0].Move || ds[0].Resize {
-		t.Fatalf("a failed put names the target and orders nothing: %+v", ds[0])
+		t.Fatalf("a failed restore names the target and orders nothing: %+v", ds[0])
 	}
 	if _, ok := ds[0].Progress(); ok {
-		t.Fatal("a failed put records no progress")
+		t.Fatal("a failed restore records no progress")
 	}
 }
 
@@ -167,10 +167,10 @@ func TestReconcileIgnoresRecordedWindowsNotSeen(t *testing.T) {
 	wantKinds(t, ds)
 }
 
-func TestReconcileRetryPutsAnAttemptedWindowAgain(t *testing.T) {
+func TestReconcileRetryRestoresAnAttemptedWindowAgain(t *testing.T) {
 	r := []Recorded{dirtyRec(1, "S1", full, Attempted)}
 	ds := Reconcile(r, Look{Windows: []Seen{saw(1, "S1", shrunk)}, System: sys(1), Retry: true})
-	wantKinds(t, ds, Put)
+	wantKinds(t, ds, Restore)
 	if ds[0].Move || !ds[0].Resize || ds[0].Want != (Placement{Space: "S1", Frame: full}) {
 		t.Fatalf("want a resize back to the target, got %+v", ds[0])
 	}
@@ -178,12 +178,12 @@ func TestReconcileRetryPutsAnAttemptedWindowAgain(t *testing.T) {
 	wantKinds(t, ds, Failed)
 }
 
-// A dirty window no put has tried yet was marked by an explicit instruction
-// (the dirty command, undo, a reappearance): it is put whatever the cause of
+// A dirty window no restore has tried yet was marked by an explicit instruction
+// (the dirty command, undo, a reappearance): it is restored whatever the cause of
 // the reconciliation.
-func TestReconcileUntriedDirtyIsPutWhateverTheCause(t *testing.T) {
+func TestReconcileUntriedDirtyIsRestoredWhateverTheCause(t *testing.T) {
 	ds := Reconcile([]Recorded{dirtyRec(1, "S1", full, Untried)}, Look{Windows: []Seen{saw(1, "S2", shrunk)}})
-	wantKinds(t, ds, Put)
+	wantKinds(t, ds, Restore)
 	if !ds[0].Move || !ds[0].Resize || ds[0].Want != (Placement{Space: "S1", Frame: full}) {
 		t.Fatalf("want move and resize to the target, got %+v", ds[0])
 	}
@@ -208,11 +208,11 @@ func TestInPlaceComparesForms(t *testing.T) {
 }
 
 // A window whose target is fullscreen on D1 reappears as a normal window: it
-// is dirty, and the put is one move, to fullscreen on D1.
-func TestReconcileReappearedNormalWithAFullscreenTargetIsPutToFullscreen(t *testing.T) {
+// is dirty, and the restore is one move, to fullscreen on D1.
+func TestReconcileReappearedNormalWithAFullscreenTargetIsRestoredToFullscreen(t *testing.T) {
 	r := Recorded{Window: 101, Binding: 1, Placed: true, Placement: FullscreenOn("D1")}
 	ds := Reconcile([]Recorded{r}, Look{Windows: []Seen{saw(1, "S1", full)}, System: sys(1)})
-	wantKinds(t, ds, Dirty, Put)
+	wantKinds(t, ds, Dirty, Restore)
 	if d := ds[1]; !d.Move || d.Resize || d.Want != FullscreenOn("D1") {
 		t.Fatalf("want one move to fullscreen on D1, got %+v", d)
 	}

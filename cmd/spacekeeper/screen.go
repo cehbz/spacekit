@@ -273,7 +273,7 @@ func (s *screen) readSpaces() {
 
 // publish emits Current, as a fresh copy, and then the change. Bus delivery
 // is FIFO per subscriber, so whatever a consumer publishes in reaction to the
-// change (the putter's PutEnded) reaches the model after the Current it
+// change (the restorer's RestoreEnded) reaches the model after the Current it
 // describes.
 func (s *screen) publish(c WindowChanged) {
 	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
@@ -357,7 +357,7 @@ func (s *screen) validate(cause string) {
 	for _, d := range adopt {
 		log.Printf("validate (%s): adopted %s", cause, d.text)
 		if w := next[d.window]; w != nil {
-			s.put(*w, nextSpace[d.window], fresh)
+			s.place(*w, nextSpace[d.window], fresh)
 		} else {
 			s.remove(d.window, fresh.lists(d.window))
 		}
@@ -547,9 +547,9 @@ func (s *screen) unlist(cause string, fresh *snapshot) {
 	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
 }
 
-// put places one window in Current as fresh read it (its listing, title,
+// place sets one window in Current as fresh read it (its listing, title,
 // frame and space) and publishes the change.
-func (s *screen) put(w layout.LiveWindow, space uint64, fresh *snapshot) {
+func (s *screen) place(w layout.LiveWindow, space uint64, fresh *snapshot) {
 	delete(s.pic.fsWindow, w.ID)
 	delete(s.pic.fsSpaceOf, w.ID)
 	if d, fs := fresh.fsWindow[w.ID]; fs {
