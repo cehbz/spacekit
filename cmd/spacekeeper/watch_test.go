@@ -69,7 +69,7 @@ func TestLogDecisionsNamesAFullscreenTarget(t *testing.T) {
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(os.Stderr); log.SetFlags(flags) })
 	logDecisions("restore ended", []arrangement.Decision{{Kind: arrangement.Failed, Window: 7,
-		Seen: arrangement.Seen{Binding: 13, App: "TIDAL", Title: "TIDAL",
+		Seen: arrangement.Seen{Binding: 13, Name: "TIDAL", Title: "TIDAL",
 			Placement: arrangement.Placement{Space: "972AEF80-1F7C-4B2B-9C58-8C3C7E5A6F10", Frame: layout.Rect{X: -1191, Y: 430, W: 1470, H: 923}}},
 		Want: arrangement.FullscreenOn("37D8832A-2D66-02CA-B9F7-8F30A301B230")}})
 	want := "restore failed: TIDAL | TIDAL at 972AEF80 -1191,430 1470x923; target fullscreen@37D8832A\n"

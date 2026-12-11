@@ -89,10 +89,10 @@ func TestLoginsFirstReconcileIsPendingUntilOneCompletes(t *testing.T) {
 // reconciliation is pending.
 func TestAtLoginHoldsForAnAbsentAppThroughPresentWithin(t *testing.T) {
 	first := time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)
-	a, b := store.App{Bundle: "a.app", Name: "A"}, store.App{Bundle: "b.app", Name: "B"}
-	l := &loginState{first: first, present: map[store.App]bool{a: true}}
+	a, b := arrangement.App{Bundle: "a.app", Name: "A"}, arrangement.App{Bundle: "b.app", Name: "B"}
+	l := &loginState{first: first, present: map[arrangement.App]bool{a: true}}
 	for _, c := range []struct {
-		app  store.App
+		app  arrangement.App
 		at   time.Duration
 		want bool
 	}{
@@ -104,7 +104,7 @@ func TestAtLoginHoldsForAnAbsentAppThroughPresentWithin(t *testing.T) {
 			t.Errorf("atLogin(%s, first+%v) = %v, want %v", c.app.Name, c.at, got, c.want)
 		}
 	}
-	if !(&loginState{first: first, pending: true, present: map[store.App]bool{a: true}}).atLogin(a, first) {
+	if !(&loginState{first: first, pending: true, present: map[arrangement.App]bool{a: true}}).atLogin(a, first) {
 		t.Error("atLogin(A) in the pending first reconciliation = false, want true")
 	}
 	if (&loginState{}).atLogin(b, first.Add(time.Minute)) {
@@ -119,7 +119,7 @@ func TestRetriedFirstReconcileReplacesItsApps(t *testing.T) {
 	clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
 	m := idleModel(st, 7, clock)
 	session, all := m.session(), seenWindows(m.pic)
-	app := func(s arrangement.Seen) store.App { return store.App{Bundle: s.Bundle, Name: s.App} }
+	app := func(s arrangement.Seen) arrangement.App { return s.App }
 	if _, err := m.recordLogin(session, clock.now(), all); err != nil {
 		t.Fatal(err)
 	}

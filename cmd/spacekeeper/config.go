@@ -8,6 +8,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/cehbz/spacekit/internal/arrangement"
 	"github.com/cehbz/spacekit/internal/store"
 )
 
@@ -46,7 +47,7 @@ func readConfig(path string) (config, error) {
 
 // manages reports whether spacekeeper manages an app: not on the unmanaged
 // list, and present at two logins.
-func (c config) manages(st *store.Store, a store.App) (bool, error) {
+func (c config) manages(st *store.Store, a arrangement.App) (bool, error) {
 	if c.listed(a.Bundle, a.Name) {
 		return false, nil
 	}

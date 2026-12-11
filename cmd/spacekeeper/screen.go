@@ -24,6 +24,8 @@ type reader interface {
 	// axList is an app's Accessibility list: each window it lists, with its
 	// subrole. errAXUntrusted: the agent has no Accessibility grant.
 	axList(pid int) (map[uint32]string, error)
+	// appHidden is a running app's hidden state, read at its launch.
+	appHidden(pid int) (bool, error)
 }
 
 // errAXUntrusted is an Accessibility list read without the Accessibility
@@ -40,6 +42,7 @@ func (liveReader) window(wid uint32) (layout.LiveWindow, []uint64, error) { retu
 func (liveReader) spaceList() ([]skylight.Display, error)                 { return skylight.ManagedDisplaySpaces() }
 func (liveReader) visibleFrame(uuid string) (layout.Rect, error)          { return liveVisibleFrame(uuid) }
 func (liveReader) axList(pid int) (map[uint32]string, error)              { return skylight.WindowSubroles(pid) }
+func (liveReader) appHidden(pid int) (bool, error)                        { return false, nil }
 
 // screen keeps Current from the window server's events and publishes it by
 // value after every change. It owns the per-window request set, kept at

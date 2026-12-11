@@ -6,7 +6,8 @@
 #include <dlfcn.h>
 #include <string.h>
 
-extern void syseventsEmit(int kind, char *name, uint32_t display, uint32_t flags, uint32_t window, uint64_t space);
+extern void syseventsEmit(int kind, uint32_t display, uint32_t flags, uint32_t window, uint64_t space);
+extern void syseventsEmitApp(int kind, int pid, char *bundle, char *name);
 extern void syseventsMainCall(uintptr_t handle);
 
 // Must match kindNames in sysevents.go.
@@ -31,6 +32,9 @@ enum {
 	kWindowDestroyed,
 	kOverviewShown,
 	kOverviewEnded,
+	kAppHidden,
+	kAppShown,
+	kAppTerminated,
 };
 
 static int observeDock(void);
@@ -41,15 +45,24 @@ static void observe(NSNotificationName name, int kind) {
 		            object:nil
 		             queue:nil
 		        usingBlock:^(NSNotification *note) {
-		const char *app = "";
-		if (kind == kAppLaunched) {
-			NSRunningApplication *a = note.userInfo[NSWorkspaceApplicationKey];
-			if (a.localizedName) app = a.localizedName.UTF8String;
-			if ([a.bundleIdentifier isEqualToString:@"com.apple.dock"]) {
-				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ observeDock(); });
-			}
+		syseventsEmit(kind, 0, 0, 0, 0);
+	}];
+}
+
+// observeApp reports an app notification with the running app it names.
+static void observeApp(NSNotificationName name, int kind) {
+	[[[NSWorkspace sharedWorkspace] notificationCenter]
+		addObserverForName:name
+		            object:nil
+		             queue:nil
+		        usingBlock:^(NSNotification *note) {
+		NSRunningApplication *a = note.userInfo[NSWorkspaceApplicationKey];
+		if (kind == kAppLaunched && [a.bundleIdentifier isEqualToString:@"com.apple.dock"]) {
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ observeDock(); });
 		}
-		syseventsEmit(kind, (char *)app, 0, 0, 0, 0);
+		const char *bundle = a.bundleIdentifier ? a.bundleIdentifier.UTF8String : "";
+		const char *name = a.localizedName ? a.localizedName.UTF8String : "";
+		syseventsEmitApp(kind, a.processIdentifier, (char *)bundle, (char *)name);
 	}];
 }
 
@@ -57,15 +70,15 @@ static void observe(NSNotificationName name, int kind) {
 static void observeLock(void) {
 	NSDistributedNotificationCenter *c = [NSDistributedNotificationCenter defaultCenter];
 	[c addObserverForName:@"com.apple.screenIsLocked" object:nil queue:nil usingBlock:^(NSNotification *note) {
-		syseventsEmit(kSessionLocked, "", 0, 0, 0, 0);
+		syseventsEmit(kSessionLocked, 0, 0, 0, 0);
 	}];
 	[c addObserverForName:@"com.apple.screenIsUnlocked" object:nil queue:nil usingBlock:^(NSNotification *note) {
-		syseventsEmit(kSessionUnlocked, "", 0, 0, 0, 0);
+		syseventsEmit(kSessionUnlocked, 0, 0, 0, 0);
 	}];
 }
 
 static void displayChanged(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *userInfo) {
-	syseventsEmit(kDisplayReconfigured, "", display, (uint32_t)flags, 0, 0);
+	syseventsEmit(kDisplayReconfigured, display, (uint32_t)flags, 0, 0);
 }
 
 // Window-server connection notifications, delivered on the main run loop.
@@ -104,7 +117,7 @@ static void slsNotify(uint32_t type, void *data, size_t len, void *ctx, int cid)
 		if (len >= 4) memcpy(&window, data, 4);
 		break;
 	}
-	syseventsEmit(kind, "", 0, 0, window, space);
+	syseventsEmit(kind, 0, 0, window, space);
 }
 
 // Returns -1 when SkyLight or its symbols are missing, otherwise the number
@@ -131,7 +144,7 @@ int sysevents_start(void) {
 	// -finishLaunching) never delivers them; measured on macOS 26.5.
 	[NSApplication sharedApplication];
 	[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
-	observe(NSWorkspaceDidLaunchApplicationNotification, kAppLaunched);
+	observeApp(NSWorkspaceDidLaunchApplicationNotification, kAppLaunched);
 	observe(NSWorkspaceScreensDidSleepNotification, kScreensSleep);
 	observe(NSWorkspaceScreensDidWakeNotification, kScreensWake);
 	observe(NSWorkspaceWillSleepNotification, kSystemWillSleep);
@@ -147,7 +160,7 @@ static AXObserverRef dockObserver = NULL;
 
 static void dockNotify(AXObserverRef o, AXUIElementRef el, CFStringRef name, void *ctx) {
 	int kind = CFEqual(name, CFSTR("AXExposeExit")) ? kOverviewEnded : kOverviewShown;
-	syseventsEmit(kind, "", 0, 0, 0, 0);
+	syseventsEmit(kind, 0, 0, 0, 0);
 }
 
 // Returns -1 with no Dock or no observer, else the count of notifications

@@ -51,6 +51,14 @@ type KindSettled struct {
 	Standard bool
 }
 
+// AppChanged: a running app's hidden state in Current changed, or the running
+// app arrived in Current, at its launch or by validation (DESIGN.md,
+// Current). It follows the CurrentChanged carrying it.
+type AppChanged struct {
+	event.Stamp
+	arrangement.AppSeen
+}
+
 // SpaceShown: a display now shows another space, as the space list read on
 // a space event reports it.
 type SpaceShown struct {
@@ -65,21 +73,22 @@ type Difference struct {
 	Text string
 }
 
-// TargetChanged is one change to Target: a reconciliation's decisions.
+// TargetChanged is one change to Target: a reconciliation's Change, its
+// decisions about windows and about apps' hidden state.
 type TargetChanged struct {
 	event.Stamp
-	Cause     string
-	Decisions []arrangement.Decision
+	arrangement.Change
 }
 
-// RestoreWanted asks for dirty windows to be restored where they should be, with the
-// Current and spaces the reconciliation ran on.
+// RestoreWanted asks for dirty windows and apps to be restored where they
+// should be, with the Current and spaces the reconciliation ran on.
 type RestoreWanted struct {
 	event.Stamp
 	Arr       int64
 	Current   *snapshot
 	Spaces    []layout.SavedSpace
 	Decisions []arrangement.Decision
+	Apps      []arrangement.AppDecision
 }
 
 type RestoreStarted struct {
@@ -94,6 +103,9 @@ type RestoreStep struct {
 	Confirmed   int
 	Unconfirmed []uint32
 	Unswitched  []string // displays the step's space switch did not reach
+	// UnconfirmedApps are the pids of the apps the step hid or showed
+	// without confirmation.
+	UnconfirmedApps []int
 }
 
 type RestoreEnded struct {

@@ -22,6 +22,8 @@ type orders interface {
 	fullscreen(pid int, wid uint32) error
 	exitFullscreen(pid int, wid uint32) error
 	switchSpace(display string, right bool) error
+	hide(pid int) error
+	unhide(pid int) error
 }
 
 type liveOrders struct{}
@@ -41,6 +43,8 @@ func (liveOrders) exitFullscreen(pid int, wid uint32) error {
 func (liveOrders) switchSpace(display string, right bool) error {
 	return spacekey.StepOn(display, right)
 }
+func (liveOrders) hide(pid int) error   { return nil }
+func (liveOrders) unhide(pid int) error { return nil }
 
 // target is what a step expects Current to report for one window: the
 // space it should be on, the frame it should have, the display whose

@@ -23,6 +23,7 @@ type fakeOrders struct {
 	mu         sync.Mutex
 	switchedOn []string      // the display of each switchSpace, in order
 	frames     []layout.Rect // the frame of each setFrame, in order
+	apps       []int         // the pid of each hide and unhide, in order
 }
 
 func (f *fakeOrders) move(wids []uint32, space uint64) error { f.calls <- "move"; return f.moveErr }
@@ -50,6 +51,22 @@ func (f *fakeOrders) switchSpace(display string, right bool) error {
 	return nil
 }
 
+func (f *fakeOrders) hide(pid int) error   { f.app(pid); f.calls <- "hide"; return nil }
+func (f *fakeOrders) unhide(pid int) error { f.app(pid); f.calls <- "unhide"; return nil }
+
+func (f *fakeOrders) app(pid int) {
+	f.mu.Lock()
+	f.apps = append(f.apps, pid)
+	f.mu.Unlock()
+}
+
+// appPIDs is the pid of each hide and unhide, in order.
+func (f *fakeOrders) appPIDs() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.apps...)
+}
+
 func (f *fakeOrders) switchDisplays() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -72,7 +89,7 @@ func hiddenRestore() RestoreWanted {
 	p := twoWindows()
 	p.windows[1].Frame = layout.Rect{X: 10, Y: 10, W: 100, H: 100}
 	d := arrangement.Decision{Kind: arrangement.Restore, Window: 2,
-		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Placement: arrangement.Placement{Space: "s2", Frame: p.windows[1].Frame}},
+		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Placement: arrangement.Placement{Space: "s2", Frame: p.windows[1].Frame}},
 		Want: arrangement.Placement{Space: "s2", Frame: layout.Rect{X: 10, Y: 10, W: 200, H: 200}}, Resize: true}
 	return RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{d}}
 }
@@ -283,7 +300,7 @@ func fullscreenRestore(p *snapshot, wids ...uint32) RestoreWanted {
 	for _, wid := range wids {
 		w, _ := p.window(wid)
 		ds = append(ds, arrangement.Decision{Kind: arrangement.Restore, Window: int64(wid),
-			Seen: arrangement.Seen{Binding: wid, PID: w.OwnerPID, App: w.OwnerName, Title: w.Title,
+			Seen: arrangement.Seen{Binding: wid, Name: w.OwnerName, PID: w.OwnerPID, Title: w.Title,
 				Placement: arrangement.Placement{Space: p.idToKey[p.winSpace[wid]], Frame: w.Frame}},
 			Want: arrangement.FullscreenOn("D1"), Move: true})
 	}
@@ -687,7 +704,7 @@ func TestRestoreExitsFullscreenBeforeAFullscreenTargetOnAnotherDisplay(t *testin
 	visD2 := layout.Rect{X: -1470, Y: 283, W: 1470, H: 923}
 	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
 		Kind: arrangement.Restore, Window: 2,
-		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Title: "two", Placement: arrangement.FullscreenOn("D1")},
+		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.FullscreenOn("D2"), Move: true}}})
 	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "right") // D1 100 -> 200
@@ -747,7 +764,7 @@ func TestRestoreExitsFullscreenForAPlacementTarget(t *testing.T) {
 	want := layout.Rect{X: 300, Y: 200, W: 900, H: 700}
 	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
 		Kind: arrangement.Restore, Window: 2,
-		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Title: "two", Placement: arrangement.FullscreenOn("D1")},
+		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.Placement{Space: "s2", Frame: want}, Move: true, Resize: true}}})
 	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "right")
@@ -782,7 +799,7 @@ func TestRestoreStepsTheDisplayBackAfterAFailedExit(t *testing.T) {
 	p := twoDisplays(2)
 	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
 		Kind: arrangement.Restore, Window: 2,
-		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Title: "two", Placement: arrangement.FullscreenOn("D1")},
+		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.FullscreenOn("D2"), Move: true}}})
 	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "right")
@@ -816,7 +833,7 @@ func TestRestoreExitDoesNotReturnToTheDestroyedFullscreenSpace(t *testing.T) {
 	want := layout.Rect{X: 300, Y: 200, W: 900, H: 700}
 	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
 		Kind: arrangement.Restore, Window: 2,
-		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Title: "two", Placement: arrangement.FullscreenOn("D1")},
+		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.Placement{Space: "s2", Frame: want}, Move: true, Resize: true}}})
 	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "exit")
@@ -833,4 +850,70 @@ func TestRestoreExitDoesNotReturnToTheDestroyedFullscreenSpace(t *testing.T) {
 		t.Fatalf("steps %q, cancelled %v; want exit resize", got, rep.Cancelled)
 	}
 	noOrder(t, o, 50*time.Millisecond)
+}
+
+// appRestore is an app decision restoring running app r to hidden target
+// want.
+func appRestore(r arrangement.RunningApp, want bool) arrangement.AppDecision {
+	return arrangement.AppDecision{Kind: arrangement.Restore, Seen: arrangement.AppSeen{RunningApp: r, Hidden: !want}, Want: want}
+}
+
+// appNow is running app r's AppChanged with hidden state hidden.
+func appNow(r arrangement.RunningApp, hidden bool) AppChanged {
+	return AppChanged{Stamp: event.Now(), AppSeen: arrangement.AppSeen{RunningApp: r, Hidden: hidden}}
+}
+
+// A restore shows an app before its windows' steps, which may need the app
+// shown, and hides an app after them, each confirmed by the app's change in
+// Current.
+func TestRestoreShowsAnAppBeforeItsWindowsStepsAndHidesAnAppAfterThem(t *testing.T) {
+	pending(t)
+	b, o, out, cancel := startRestorer(t, time.Second)
+	defer cancel()
+	req := hiddenRestore()
+	req.Apps = []arrangement.AppDecision{appRestore(running(appB, 11), true), appRestore(running(appA, 10), false)}
+	b.Publish(req)
+	expectEvent(t, out, RestoreStarted{}, time.Second)
+	order(t, o, "unhide")
+	b.Publish(appNow(running(appA, 10), false))
+	order(t, o, "move") // stage
+	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 100, H: 100}))
+	order(t, o, "frame")
+	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
+	order(t, o, "move") // home
+	b.Publish(changed(2, 200, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
+	order(t, o, "hide")
+	b.Publish(appNow(running(appB, 11), true))
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
+	if got := stepNames(rep); got != "show stage resize home hide" {
+		t.Fatalf("steps %q, want show stage resize home hide", got)
+	}
+	for _, s := range rep.Steps {
+		if s.Confirmed != 1 || len(s.Unconfirmed)+len(s.UnconfirmedApps) != 0 {
+			t.Fatalf("step %+v, want it confirmed", s)
+		}
+	}
+	if pids := o.appPIDs(); !reflect.DeepEqual(pids, []int{10, 11}) {
+		t.Fatalf("hid and showed pids %v, want A (10) shown then B (11) hidden", pids)
+	}
+}
+
+// An app's hide is confirmed only by that running app's change to hidden:
+// left unconfirmed within the step's timeout, it is reported unconfirmed, a
+// failed restore.
+func TestRestoreAnAppHideUnconfirmedWithinTheStepTimeoutIsReportedUnconfirmed(t *testing.T) {
+	pending(t)
+	b, o, out, cancel := startRestorer(t, 50*time.Millisecond)
+	defer cancel()
+	p := twoWindows()
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Apps: []arrangement.AppDecision{appRestore(running(appB, 11), true)}})
+	expectEvent(t, out, RestoreStarted{}, time.Second)
+	order(t, o, "hide")
+	b.Publish(appNow(running(appB, 11), false)) // B shown again: no confirmation
+	b.Publish(appNow(running(appA, 10), true))  // another app hidden: no confirmation
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
+	if len(rep.Steps) != 1 || rep.Steps[0].Name != "hide" || rep.Steps[0].Confirmed != 0 ||
+		!reflect.DeepEqual(rep.Steps[0].UnconfirmedApps, []int{11}) {
+		t.Fatalf("report %+v, want one hide step leaving B (11) unconfirmed", rep)
+	}
 }

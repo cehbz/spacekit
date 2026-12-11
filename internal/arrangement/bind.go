@@ -11,8 +11,9 @@ import (
 // its open placement in the arrangement being reconciled when Placed; a candidate
 // recorded only elsewhere, or fullscreen here, offers no frame evidence.
 type Stored struct {
-	Window             int64
-	Bundle, App, Title string
+	Window int64
+	App
+	Title string
 	Placement
 	Placed  bool   // has an open placement in the arrangement being reconciled
 	Session int64  // login session (start, unix seconds) of its latest binding; 0 if it has none
@@ -149,12 +150,12 @@ func Bind(fresh []Seen, stored []Stored, session int64, login bool, live map[uin
 	}
 	byApp := map[string][]Stored{}
 	for _, o := range stored {
-		k := appKey(o.Bundle, o.App)
+		k := o.App.key()
 		byApp[k] = append(byApp[k], o)
 	}
 	freshByApp := map[string][]Seen{}
 	for _, f := range fresh {
-		k := appKey(f.Bundle, f.App)
+		k := f.App.key()
 		freshByApp[k] = append(freshByApp[k], f)
 	}
 	out := make(map[uint32]int64)
@@ -280,12 +281,4 @@ var count = regexp.MustCompile(`\(\d+(/\d+)?\) ?`)
 // bare is a title without its unread counts.
 func bare(title string) string {
 	return strings.TrimSpace(count.ReplaceAllString(title, ""))
-}
-
-// appKey identifies an app: its bundle id, or its name when it has none.
-func appKey(bundle, app string) string {
-	if bundle != "" {
-		return "b:" + bundle
-	}
-	return "o:" + app
 }

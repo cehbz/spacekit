@@ -41,7 +41,7 @@ func (j *journal) run() {
 				rows = append(rows, rawRow(e))
 			}
 		}
-		if err := j.st.Record(rows); err != nil {
+		if err := j.st.RecordStream(rows); err != nil {
 			failures.fail(failf("journal: %v", err))
 		}
 	}

@@ -31,26 +31,26 @@ func appsStore(t *testing.T) (*store.Store, config) {
 		t.Fatal(err)
 	}
 	l1, l2 := time.Unix(1790000000, 0), time.Unix(1790086400, 0)
-	kept := store.App{Bundle: "m.app", Name: "M"}
-	once := store.App{Name: "Once"}
-	finder := store.App{Bundle: "com.apple.finder", Name: "Finder"}
-	if err := st.RecordLogin(l1, []store.App{kept, once, finder}); err != nil {
+	kept := arrangement.App{Bundle: "m.app", Name: "M"}
+	once := arrangement.App{Name: "Once"}
+	finder := arrangement.App{Bundle: "com.apple.finder", Name: "Finder"}
+	if err := st.RecordLogin(l1, []arrangement.App{kept, once, finder}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordLogin(l2, []store.App{kept, finder}); err != nil {
+	if err := st.RecordLogin(l2, []arrangement.App{kept, finder}); err != nil {
 		t.Fatal(err)
 	}
 	var ds []arrangement.Decision
 	var wids []uint32
-	for i, a := range []store.App{kept, kept, once, finder} {
+	for i, a := range []arrangement.App{kept, kept, once, finder} {
 		wid := uint32(i + 1)
 		wids = append(wids, wid)
 		ds = append(ds, arrangement.Decision{Kind: arrangement.Adopt, Seen: arrangement.Seen{
-			Binding: wid, Bundle: a.Bundle, App: a.Name, Title: "w",
+			Binding: wid, App: a, Title: "w",
 			Placement: arrangement.Placement{Space: "S1", Frame: layout.Rect{X: 0, Y: 30, W: 800, H: 600}}}})
 	}
 	at := l2.Add(time.Minute)
-	if err := st.Apply(arr, l2, at, "startup", ds); err != nil {
+	if err := st.Record(arrangement.Change{Arr: arr, Session: l2, At: at, Cause: "startup", Windows: ds}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.MarkAllDirty(arr, l2, at.Add(time.Second), "dirty", wids); err != nil {

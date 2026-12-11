@@ -60,7 +60,7 @@ type model struct {
 type loginState struct {
 	first   time.Time
 	pending bool
-	present map[store.App]bool
+	present map[arrangement.App]bool
 }
 
 // atLogin reports whether a fresh window of app a reconciled at now is scored
@@ -68,7 +68,7 @@ type loginState struct {
 // reconciliation, and for an app with no window at it, within
 // store.PresentWithin of it. An agent restarted within the login has no first
 // reconciliation's time, so every app gets the other score.
-func (l *loginState) atLogin(a store.App, now time.Time) bool {
+func (l *loginState) atLogin(a arrangement.App, now time.Time) bool {
 	return l.pending || (!l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin && !l.present[a])
 }
 
@@ -314,32 +314,22 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 			sys[s.Binding] = true
 		}
 	}
-	ds := append(marks, arrangement.Reconcile(recorded, arrangement.Look{Windows: seen, System: sys, Retry: only == nil && system})...)
+	look := arrangement.Look{Arr: arr, Session: session, At: now, Cause: cause, Windows: seen, System: sys, Retry: only == nil && system}
+	ch := look.Reconcile(recorded)
+	ch.Windows = append(marks, ch.Windows...)
 	saved, err := m.st.Spaces(arr)
 	if err != nil {
 		fail(err)
 		return
 	}
 	resolved := layout.ResolveSpaces(saved, m.pic.displays)
-	var restores []arrangement.Decision
-	for i := range ds {
-		d := &ds[i]
-		if d.Kind != arrangement.Restore {
-			continue
-		}
-		if !m.orderable(*d, resolved) {
-			// nothing to order: a failed restore, so the mark records
-			// an attempt and a user move adopts it
-			d.Kind, d.Move, d.Resize = arrangement.Failed, false, false
-			continue
-		}
-		if d.Move || d.Resize {
-			restores = append(restores, *d)
-		}
-	}
+	ch.FailUnorderable(func(d arrangement.Decision) bool { return m.orderable(d, resolved) })
+	restores, appRestores := ch.Restores()
 	// A title reaches the store only settled; binding and the published
 	// decisions keep the title as read.
-	if err := m.st.Apply(arr, session, now, cause, m.settledDecisions(ds)); err != nil {
+	settled := ch
+	settled.Windows = m.settledDecisions(ch.Windows)
+	if err := m.st.Record(settled); err != nil {
 		fail(err)
 		return
 	}
@@ -349,17 +339,17 @@ func (m *model) reconcile(cause string, only []uint32, system bool, also map[uin
 	if err := m.st.RefreshTitles(session, m.settledSeen(all)); err != nil {
 		failures.fail(failf("reconcile (%s): titles: %v", cause, err))
 	}
-	if len(ds) > 0 {
-		m.b.Publish(TargetChanged{Stamp: event.Now(), Cause: cause, Decisions: ds})
+	if len(ch.Windows) > 0 {
+		m.b.Publish(TargetChanged{Stamp: event.Now(), Change: ch})
 	}
-	logDecisions(cause, ds)
+	logDecisions(cause, ch.Windows)
 	if len(restores) > 0 {
 		m.hold.restoring = true
 		m.restoring = m.restoring[:0]
 		for _, d := range restores {
 			m.restoring = append(m.restoring, d.Seen.Binding)
 		}
-		m.b.Publish(RestoreWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: restores})
+		m.b.Publish(RestoreWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: restores, Apps: appRestores})
 	}
 }
 
@@ -415,7 +405,7 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login *l
 	}
 	var atLogin, other []arrangement.Seen
 	for _, s := range fresh {
-		if login.atLogin(store.App{Bundle: s.Bundle, Name: s.App}, now) {
+		if login.atLogin(s.App, now) {
 			atLogin = append(atLogin, s)
 		} else {
 			other = append(other, s)
@@ -435,7 +425,7 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login *l
 			if len(t) > 24 {
 				t = t[:24]
 			}
-			names = append(names, s.App+" | "+t)
+			names = append(names, s.Name+" | "+t)
 		}
 	}
 	if err := m.st.Bind(arr, session, now, cause, bs); err != nil {
@@ -472,13 +462,12 @@ func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (*lo
 		}
 	}
 	if within := !l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin; l.pending || within {
-		var apps []store.App
-		present := map[store.App]bool{}
+		var apps []arrangement.App
+		present := map[arrangement.App]bool{}
 		for _, s := range all {
-			a := store.App{Bundle: s.Bundle, Name: s.App}
-			if !present[a] {
-				present[a] = true
-				apps = append(apps, a)
+			if !present[s.App] {
+				present[s.App] = true
+				apps = append(apps, s.App)
 			}
 		}
 		if l.pending {
@@ -499,17 +488,16 @@ func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (*lo
 // managedOnly drops the windows of unmanaged apps: listed in the config
 // file, or present at fewer than two logins.
 func (m *model) managedOnly(ws []arrangement.Seen) ([]arrangement.Seen, error) {
-	known := map[store.App]bool{}
+	known := map[arrangement.App]bool{}
 	var out []arrangement.Seen
 	for _, s := range ws {
-		a := store.App{Bundle: s.Bundle, Name: s.App}
-		ok, seen := known[a]
+		ok, seen := known[s.App]
 		if !seen {
 			var err error
-			if ok, err = m.cfg.manages(m.st, a); err != nil {
-				return nil, fmt.Errorf("managed %s: %w", a.Name, err)
+			if ok, err = m.cfg.manages(m.st, s.App); err != nil {
+				return nil, fmt.Errorf("managed %s: %w", s.Name, err)
 			}
-			known[a] = ok
+			known[s.App] = ok
 		}
 		if ok {
 			out = append(out, s)

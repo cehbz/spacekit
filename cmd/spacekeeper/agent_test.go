@@ -52,12 +52,51 @@ func TestAgentAKindSettledByTheFullReadReconcilesThatWindow(t *testing.T) {
 		agentDeps{reader: r, orders: &fakeOrders{calls: make(chan string, 10)}, onMain: func(fn func()) { fn() }, send: func([]uint32) error { return nil }})
 	select {
 	case e := <-out.C():
-		t.Fatalf("startup decided %+v before window 1's kind settled, want nothing", e.(TargetChanged).Decisions)
+		t.Fatalf("startup decided %+v before window 1's kind settled, want nothing", e.(TargetChanged).Windows)
 	case <-time.After(300 * time.Millisecond):
 	}
 	b.Publish(Tick{Stamp: event.Now(), N: 1})
 	b.Publish(Tick{Stamp: event.Now(), N: 2})
 	if ds := decisionsOf(t, out, 1); len(ds) != 1 || ds[0].Kind != arrangement.Adopt || ds[0].Seen.Binding != 1 {
 		t.Fatalf("after two full reads: %+v, want window 1 adopted", ds)
+	}
+}
+
+// The wired agent: an app's hide notification reaches Current and then the
+// model, and the user's hide moves the app's hidden target.
+func TestAgentAHideNotificationMovesTheAppsHiddenTarget(t *testing.T) {
+	pending(t)
+	b := bus.New()
+	st := tempStore(t)
+	out := b.Subscribe("t", TargetChanged{})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	p := withApps(testPicture())
+	r := &fakeReader{pic: p, windows: map[uint32]layout.LiveWindow{1: p.windows[0]}, spaces: map[uint32][]uint64{1: {100}}}
+	runAgent(ctx, b, st, watchOptions{interval: time.Hour},
+		agentDeps{reader: r, orders: &fakeOrders{calls: make(chan string, 10)}, onMain: func(fn func()) { fn() }, send: func([]uint32) error { return nil }})
+	time.Sleep(300 * time.Millisecond) // startup has reconciled
+	r.editPic(func(p *snapshot) { withApps(p, 10) })
+	b.Publish(event.AppHidden{Stamp: event.Now(), RunningApp: running(appA, 10)})
+	deadline := time.After(2 * time.Second)
+	var seen []arrangement.AppDecision
+	for {
+		select {
+		case e := <-out.C():
+			for _, d := range e.(TargetChanged).Apps {
+				seen = append(seen, d)
+				if d.Seen.App == appA && d.Seen.Hidden {
+					if d.Kind != arrangement.Adopt {
+						t.Fatalf("A's hide: %+v, want it adopted", d)
+					}
+					if r, err := st.AppTarget(appA); err != nil || !r.Hidden {
+						t.Fatalf("A's hidden target %+v, %v; want hidden", r, err)
+					}
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatalf("no decision about A hidden; app decisions %+v", seen)
+		}
 	}
 }
