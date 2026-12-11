@@ -73,7 +73,7 @@ func inspectWindow(arg string, record bool, last int) error {
 	}
 	fmt.Printf("record #%d  %s | %s  (%s)  first seen %s\n", rec.Window, rec.App, rec.Title, rec.Bundle, rec.FirstSeen.Format("2006-01-02 15:04"))
 	if rec.UnkeptBy != 0 {
-		fmt.Printf("  marked not standard by #%d: neither put nor followed\n", rec.UnkeptBy)
+		fmt.Printf("  marked not standard by #%d: neither restored nor followed\n", rec.UnkeptBy)
 	}
 	for _, t := range rec.Targets {
 		fmt.Println(targetLine(t))
@@ -126,7 +126,7 @@ func targetLine(t store.Target) string {
 	if t.Dirty {
 		state = "dirty"
 		if t.Progress != 0 {
-			state = "dirty, put tried"
+			state = "dirty, restore tried"
 		}
 	}
 	return fmt.Sprintf("  target on %-18s %s  since %s (#%d)  %s",

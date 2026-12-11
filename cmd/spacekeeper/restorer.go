@@ -14,8 +14,8 @@ import (
 	"github.com/cehbz/spacekit/internal/spacekey"
 )
 
-// orders are the window-server calls a put issues; liveOrders is the real
-// set, run on the main thread by the putter.
+// orders are the window-server calls a restore issues; liveOrders is the real
+// set, run on the main thread by the restorer.
 type orders interface {
 	move(wids []uint32, space uint64) error
 	setFrame(pid int, wid uint32, f layout.Rect) error
@@ -105,7 +105,7 @@ func (w wants) confirm(e event.Event) bool {
 	return false
 }
 
-// step is one stage of a put: orders to issue against the latest Current,
+// step is one stage of a restore: orders to issue against the latest Current,
 // returning what they should bring about. A repeating step is issued again
 // after each wait that confirmed everything, until it orders nothing.
 type step struct {
@@ -113,29 +113,29 @@ type step struct {
 	issue  func(o orders, cur *snapshot) wants
 	repeat bool
 	// required: a step the next ones build on; when it is not confirmed in
-	// full, the sequence ends there and the put reports what it has.
+	// full, the sequence ends there and the restore reports what it has.
 	required bool
 }
 
-// putter carries out put requests one at a time as sequential steps, each
+// restorer carries out restore requests one at a time as sequential steps, each
 // confirmed by the screen's events or ended by the deadline.
-type putter struct {
+type restorer struct {
 	b        *bus.Bus
 	sub      *bus.Subscription
 	o        orders
 	onMain   func(func())
 	deadline time.Duration
-	cur      *snapshot // the latest Current while a put runs
+	cur      *snapshot // the latest Current while a restore runs
 }
 
-// newPutter subscribes at once. stepTimeout (2 s) is declared with the
+// newRestorer subscribes at once. stepTimeout (2 s) is declared with the
 // other timings in watch.go.
-func newPutter(b *bus.Bus, o orders, onMain func(func())) *putter {
-	return &putter{b: b, o: o, onMain: onMain, deadline: stepTimeout,
-		sub: b.Subscribe("putter", PutWanted{}, WindowChanged{}, SpaceShown{}, CurrentChanged{}, DisplayBurstBegan{})}
+func newRestorer(b *bus.Bus, o orders, onMain func(func())) *restorer {
+	return &restorer{b: b, o: o, onMain: onMain, deadline: stepTimeout,
+		sub: b.Subscribe("restorer", RestoreWanted{}, WindowChanged{}, SpaceShown{}, CurrentChanged{}, DisplayBurstBegan{})}
 }
 
-func (p *putter) run(ctx context.Context) {
+func (p *restorer) run(ctx context.Context) {
 	defer p.sub.Close()
 	for {
 		select {
@@ -145,8 +145,8 @@ func (p *putter) run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if req, ok := e.(PutWanted); ok {
-				p.put(ctx, req)
+			if req, ok := e.(RestoreWanted); ok {
+				p.restore(ctx, req)
 			}
 		}
 	}
@@ -175,7 +175,7 @@ func moves(groups map[uint64][]uint32) func(o orders, _ *snapshot) wants {
 // right only goes home. The windows wanting fullscreen are returned apart:
 // each one's steps are planned from Current when its turn comes, as are the
 // windows fullscreen now, which leave fullscreen first (exits).
-func plan(req PutWanted) (steps []step, fullscreens, exits []arrangement.Decision) {
+func plan(req RestoreWanted) (steps []step, fullscreens, exits []arrangement.Decision) {
 	resolved := layout.ResolveSpaces(req.Spaces, req.Current.displays)
 	displayOf := make(map[string]string, len(req.Spaces))
 	for _, sp := range req.Spaces {
@@ -302,7 +302,7 @@ func fullscreenSteps(cur *snapshot, d arrangement.Decision) []step {
 // the display back after the window's target steps, or after a failed show
 // or exit, so the window stays reachable meanwhile; it does not when the
 // display showed the fullscreen space itself, which the exit destroys, or
-// when the put was cancelled. A window whose fullscreen space Current does
+// when the restore was cancelled. A window whose fullscreen space Current does
 // not know fails without an order.
 func exitSteps(cur *snapshot, d arrangement.Decision) []step {
 	wid, pid := d.Seen.Binding, d.Seen.PID
@@ -365,11 +365,11 @@ func indexOf(ids []uint64, id uint64) int {
 	return -1
 }
 
-func (p *putter) put(ctx context.Context, req PutWanted) {
+func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 	p.cur = req.Current
 	steps, fullscreens, exits := plan(req)
-	p.b.Publish(PutStarted{Stamp: event.Now(), Windows: len(req.Decisions)})
-	var rep PutEnded
+	p.b.Publish(RestoreStarted{Stamp: event.Now(), Windows: len(req.Decisions)})
+	var rep RestoreEnded
 	p.runSteps(ctx, steps, &rep)
 	for _, d := range exits {
 		if rep.Cancelled || (len(rep.Steps) > 0 && p.cancelledBeforeOrder(ctx)) {
@@ -388,7 +388,7 @@ func (p *putter) put(ctx context.Context, req PutWanted) {
 			} else {
 				// The window has left fullscreen: plan it as the window it now is.
 				d.Seen.Fullscreen = ""
-				placed, _, _ := plan(PutWanted{Arr: req.Arr, Current: p.cur, Spaces: req.Spaces, Decisions: []arrangement.Decision{d}})
+				placed, _, _ := plan(RestoreWanted{Arr: req.Arr, Current: p.cur, Spaces: req.Spaces, Decisions: []arrangement.Decision{d}})
 				p.runSteps(ctx, placed, &rep)
 			}
 		}
@@ -414,7 +414,7 @@ func (p *putter) put(ctx context.Context, req PutWanted) {
 // left nothing unconfirmed or unswitched, a repeating step that ends by
 // ordering nothing counting as complete. A sequence stopped at a required
 // step or cancelled is not complete.
-func (p *putter) runSteps(ctx context.Context, steps []step, rep *PutEnded) bool {
+func (p *restorer) runSteps(ctx context.Context, steps []step, rep *RestoreEnded) bool {
 	complete := true
 	for _, s := range steps {
 		for {
@@ -444,10 +444,10 @@ func (p *putter) runSteps(ctx context.Context, steps []step, rep *PutEnded) bool
 }
 
 // await waits until the screen's events confirm everything the step wants,
-// the deadline passes, or shutdown or a display run cancels the put. Current
-// keeps the putter's copy fresh meanwhile.
-func (p *putter) await(ctx context.Context, name string, want wants, rep *PutEnded) PutStep {
-	res := PutStep{Name: name}
+// the deadline passes, or shutdown or a display run cancels the restore. Current
+// keeps the restorer's copy fresh meanwhile.
+func (p *restorer) await(ctx context.Context, name string, want wants, rep *RestoreEnded) RestoreStep {
+	res := RestoreStep{Name: name}
 	t0 := time.Now()
 	deadline := time.After(p.deadline)
 wait:
@@ -466,8 +466,8 @@ wait:
 			switch e := e.(type) {
 			case CurrentChanged:
 				p.cur = e.Current
-			case PutWanted:
-				log.Print("put: a put request arrived mid-put; dropped")
+			case RestoreWanted:
+				log.Print("restore: a restore request arrived mid-restore; dropped")
 			case DisplayBurstBegan:
 				rep.Cancelled = true
 				break wait
@@ -496,10 +496,10 @@ wait:
 }
 
 // cancelledBeforeOrder reports whether shutdown or a queued display run
-// stops the put before its next order. Queued WindowChanged and SpaceShown
+// stops the restore before its next order. Queued WindowChanged and SpaceShown
 // events precede the order and cannot confirm it, so they are discarded;
 // queued Current is kept.
-func (p *putter) cancelledBeforeOrder(ctx context.Context) bool {
+func (p *restorer) cancelledBeforeOrder(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return true
 	}
@@ -514,8 +514,8 @@ func (p *putter) cancelledBeforeOrder(ctx context.Context) bool {
 				p.cur = e.Current
 			case DisplayBurstBegan:
 				return true
-			case PutWanted:
-				log.Print("put: a put request arrived mid-put; dropped")
+			case RestoreWanted:
+				log.Print("restore: a restore request arrived mid-restore; dropped")
 			}
 		default:
 			return false

@@ -193,14 +193,14 @@ func TestDirtyThenClean(t *testing.T) {
 	}
 }
 
-func TestPutRecordsProgress(t *testing.T) {
+func TestRestoreRecordsProgress(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1", "S2")
 	r := adoptNew(t, s, arr, 42, "S1", full)
 	want := arrangement.Placement{Space: "S1", Frame: full}
 	ds := []arrangement.Decision{
 		{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S2", half)},
-		{Kind: arrangement.Put, Window: r.Window, Seen: seen(42, "S2", half), Want: want, Move: true, Resize: true},
+		{Kind: arrangement.Restore, Window: r.Window, Seen: seen(42, "S2", half), Want: want, Move: true, Resize: true},
 	}
 	if err := s.Apply(arr, session, t0, "look", ds); err != nil {
 		t.Fatal(err)
@@ -210,17 +210,17 @@ func TestPutRecordsProgress(t *testing.T) {
 	}
 }
 
-func TestIdlePutWritesNothing(t *testing.T) {
+func TestIdleRestoreWritesNothing(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
 	r := adoptNew(t, s, arr, 42, "S1", full)
 	before := count(t, s, `SELECT COUNT(*) FROM change`)
-	idle := arrangement.Decision{Kind: arrangement.Put, Window: r.Window, Seen: seen(42, "S1", half), Want: arrangement.Placement{Space: "S1", Frame: full}}
+	idle := arrangement.Decision{Kind: arrangement.Restore, Window: r.Window, Seen: seen(42, "S1", half), Want: arrangement.Placement{Space: "S1", Frame: full}}
 	if err := s.Apply(arr, session, t0, "look", []arrangement.Decision{idle}); err != nil {
 		t.Fatal(err)
 	}
 	if after := count(t, s, `SELECT COUNT(*) FROM change`); after != before {
-		t.Fatalf("a put that did nothing must not write a change: %d -> %d", before, after)
+		t.Fatalf("a restore that did nothing must not write a change: %d -> %d", before, after)
 	}
 }
 
@@ -239,14 +239,14 @@ func TestFailedKeepsTheTarget(t *testing.T) {
 	}
 	got := one(t, s, arr)
 	if !got.Dirty || got.Space != "S1" || got.Frame != full {
-		t.Fatalf("a failed put leaves the target and the dirty mark: %+v", got)
+		t.Fatalf("a failed restore leaves the target and the dirty mark: %+v", got)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM event WHERE kind = 'failed'`); n != 1 {
 		t.Fatalf("failed events = %d", n)
 	}
 }
 
-// A failed put records an attempt, so the window leaves the untried marks.
+// A failed restore records an attempt, so the window leaves the untried marks.
 func TestFailedMarksAnAttempt(t *testing.T) {
 	s := open(t)
 	arr := arrangementWith(t, s, "D1", "S1")
@@ -259,7 +259,7 @@ func TestFailedMarksAnAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := one(t, s, arr); !got.Dirty || got.Progress != arrangement.Attempted {
-		t.Fatalf("after a failed put: %+v, want dirty with an attempt", got)
+		t.Fatalf("after a failed restore: %+v, want dirty with an attempt", got)
 	}
 	if n := count(t, s, `SELECT COUNT(*) FROM event WHERE kind = 'failed'`); n != 1 {
 		t.Fatalf("failed events = %d, want 1", n)
@@ -294,7 +294,7 @@ func TestMarkAllDirtyMarksPlacedWindowsOfThisLoginSessionAndResetsProgress(t *te
 	adoptNew(t, s, arr, 2, "S1", full)
 	moved := []arrangement.Decision{
 		{Kind: arrangement.Dirty, Window: a.Window, Seen: seen(1, "S2", half)},
-		{Kind: arrangement.Put, Window: a.Window, Seen: seen(1, "S2", half), Want: arrangement.Placement{Space: "S1", Frame: full}, Move: true},
+		{Kind: arrangement.Restore, Window: a.Window, Seen: seen(1, "S2", half), Want: arrangement.Placement{Space: "S1", Frame: full}, Move: true},
 	}
 	if err := s.Apply(arr, session, t0, "look", moved); err != nil {
 		t.Fatal(err)
@@ -325,7 +325,7 @@ func TestDirtyUntriedListsThisLoginSessionsMarkedWindows(t *testing.T) {
 	}
 	tried := []arrangement.Decision{
 		{Kind: arrangement.Dirty, Window: b.Window, Seen: seen(2, "S2", half)},
-		{Kind: arrangement.Put, Window: b.Window, Seen: seen(2, "S2", half), Want: arrangement.Placement{Space: "S1", Frame: full}, Move: true, Resize: true},
+		{Kind: arrangement.Restore, Window: b.Window, Seen: seen(2, "S2", half), Want: arrangement.Placement{Space: "S1", Frame: full}, Move: true, Resize: true},
 	}
 	if err := s.Apply(arr, session, t0, "display settled", tried); err != nil {
 		t.Fatal(err)
@@ -923,8 +923,8 @@ func TestHistoryListsAWindowsDecisionsInOrder(t *testing.T) {
 		ds    []arrangement.Decision
 	}{
 		{"display settled", []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: seen(42, "S1", half)},
-			{Kind: arrangement.Put, Window: r.Window, Seen: seen(42, "S1", half), Want: arrangement.Placement{Space: "S1", Frame: full}, Resize: true}}},
-		{"put ended", []arrangement.Decision{{Kind: arrangement.Clean, Window: r.Window, Seen: seen(42, "S1", full)}}},
+			{Kind: arrangement.Restore, Window: r.Window, Seen: seen(42, "S1", half), Want: arrangement.Placement{Space: "S1", Frame: full}, Resize: true}}},
+		{"restore ended", []arrangement.Decision{{Kind: arrangement.Clean, Window: r.Window, Seen: seen(42, "S1", full)}}},
 	}
 	for i, st := range steps {
 		if err := s.Apply(arr, session, t0.Add(time.Duration(i+1)*time.Second), st.cause, st.ds); err != nil {
@@ -940,10 +940,10 @@ func TestHistoryListsAWindowsDecisionsInOrder(t *testing.T) {
 		kinds = append(kinds, h.Kind)
 		causes = append(causes, h.Cause)
 	}
-	if strings.Join(kinds, " ") != "adopted dirty put clean" {
-		t.Fatalf("kinds = %v, want adopted dirty put clean", kinds)
+	if strings.Join(kinds, " ") != "adopted dirty restored clean" {
+		t.Fatalf("kinds = %v, want adopted dirty restored clean", kinds)
 	}
-	if strings.Join(causes, " ") != "look display settled display settled put ended" {
+	if strings.Join(causes, " ") != "look display settled display settled restore ended" {
 		t.Fatalf("causes = %v", causes)
 	}
 	if got[0].Opened == nil || got[0].Opened.Frame != full || got[1].Opened != nil {
@@ -952,7 +952,7 @@ func TestHistoryListsAWindowsDecisionsInOrder(t *testing.T) {
 	if !got[1].At.After(got[0].At) || !got[3].At.After(got[2].At) {
 		t.Fatalf("history is oldest first: %v", got)
 	}
-	if last, err := s.History(r.Window, 2); err != nil || len(last) != 2 || last[0].Kind != "put" {
+	if last, err := s.History(r.Window, 2); err != nil || len(last) != 2 || last[0].Kind != "restored" {
 		t.Fatalf("the last two: %+v %v", last, err)
 	}
 }

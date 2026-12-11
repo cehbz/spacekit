@@ -158,6 +158,14 @@ var migrations = []string{
 	`ALTER TABLE owed RENAME TO dirty;
 	UPDATE event SET kind = 'dirty' WHERE kind = 'owed';
 	UPDATE change SET cause = 'dirty' WHERE cause = 'manual owe'`,
+	// 12: the act of carrying a dirty window to its target is a restore, not a
+	// put: its event kind, its change cause and its stream events follow.
+	`UPDATE event SET kind = 'restored' WHERE kind = 'put';
+	UPDATE change SET cause = 'restore ended' WHERE cause = 'put ended';
+	UPDATE stream SET kind = 'restore ' || substr(kind, 5)
+	  WHERE kind IN ('put wanted', 'put started', 'put ended');
+	UPDATE stream SET payload = replace(payload, '"Cause":"put ended"', '"Cause":"restore ended"')
+	  WHERE payload LIKE '%"Cause":"put ended"%'`,
 }
 
 func migrate(db *sql.DB, v int) error {
@@ -297,7 +305,7 @@ func (s *Store) Apply(arr int64, session, at time.Time, cause string, ds []arran
 
 func writes(ds []arrangement.Decision) bool {
 	for _, d := range ds {
-		if d.Kind != arrangement.Put {
+		if d.Kind != arrangement.Restore {
 			return true
 		}
 		if _, ok := d.Progress(); ok {
@@ -340,7 +348,7 @@ func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.D
 			return err
 		}
 		return event(tx, change, win, "failed")
-	case arrangement.Put:
+	case arrangement.Restore:
 		p, ok := d.Progress()
 		if !ok {
 			return nil
@@ -348,9 +356,9 @@ func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.D
 		if _, err := tx.Exec(`UPDATE dirty SET progress = ? WHERE window_id = ? AND arrangement_id = ?`, int(p), win, arr); err != nil {
 			return err
 		}
-		return event(tx, change, win, "put")
+		return event(tx, change, win, "restored")
 	case arrangement.Unkept:
-		// A marked window is never put, so it is dirty in no arrangement.
+		// A marked window is never restored, so it is dirty in no arrangement.
 		if _, err := tx.Exec(`UPDATE window SET unkept_by = ? WHERE id = ?`, change, win); err != nil {
 			return err
 		}
@@ -438,7 +446,7 @@ func event(tx *sql.Tx, change, win int64, kind string) error {
 	return err
 }
 
-// MarkAllDirty marks dirty, with no put progress, every window on screen (its id
+// MarkAllDirty marks dirty, with no restore progress, every window on screen (its id
 // in this login session is among live) that has a placement in the
 // arrangement and whose record is not marked not standard. A window that is
 // gone is not marked: nothing could clean it.
@@ -477,7 +485,7 @@ func (s *Store) MarkAllDirty(arr int64, session, at time.Time, cause string, liv
 }
 
 // DirtyUntried returns the window-server ids, in this login session, of the
-// windows marked dirty in the arrangement that no put has tried yet.
+// windows marked dirty in the arrangement that no restore has tried yet.
 func (s *Store) DirtyUntried(arr int64, session time.Time) ([]uint32, error) {
 	rows, err := s.db.Query(`
 		SELECT b.wid FROM dirty d JOIN binding b ON b.window_id = d.window_id
@@ -805,8 +813,8 @@ func (s *Store) version(column string, change, win int64) (*arrangement.Placemen
 // Undo reverts a change: the placements it opened and the not-standard marks
 // it set. A window whose placement from that change is still current gets
 // back the one the change closed, or none if it had none, and is dirty so the
-// agent puts it there, unless its record is marked not standard: a marked
-// window is never put. A window whose placement has changed again since is
+// agent restores it there, unless its record is marked not standard: a marked
+// window is never restored. A window whose placement has changed again since is
 // skipped. A window whose mark is still the change's is unmarked and dirty in
 // every arrangement it has a target in, so the agent reconciles it again. An
 // undo that reverts nothing writes nothing.

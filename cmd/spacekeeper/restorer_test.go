@@ -66,23 +66,23 @@ func (f *fakeOrders) lastFrame() (layout.Rect, bool) {
 	return f.frames[len(f.frames)-1], true
 }
 
-// hiddenPut: window 2 on hidden space 200 (display D1 shows 100) wants
+// hiddenRestore: window 2 on hidden space 200 (display D1 shows 100) wants
 // frame 10,10 200x200 on its home space s2: stage to 100, resize, home to 200.
-func hiddenPut() PutWanted {
+func hiddenRestore() RestoreWanted {
 	p := twoWindows()
 	p.windows[1].Frame = layout.Rect{X: 10, Y: 10, W: 100, H: 100}
-	d := arrangement.Decision{Kind: arrangement.Put, Window: 2,
+	d := arrangement.Decision{Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Placement: arrangement.Placement{Space: "s2", Frame: p.windows[1].Frame}},
 		Want: arrangement.Placement{Space: "s2", Frame: layout.Rect{X: 10, Y: 10, W: 200, H: 200}}, Resize: true}
-	return PutWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{d}}
+	return RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{d}}
 }
 
-func startPutter(t *testing.T, deadline time.Duration) (*bus.Bus, *fakeOrders, *bus.Subscription, context.CancelFunc) {
+func startRestorer(t *testing.T, deadline time.Duration) (*bus.Bus, *fakeOrders, *bus.Subscription, context.CancelFunc) {
 	b := bus.New()
 	o := &fakeOrders{calls: make(chan string, 10)}
-	p := newPutter(b, o, func(fn func()) { fn() })
+	p := newRestorer(b, o, func(fn func()) { fn() })
 	p.deadline = deadline
-	out := b.Subscribe("t", PutStarted{}, PutEnded{})
+	out := b.Subscribe("t", RestoreStarted{}, RestoreEnded{})
 	ctx, cancel := context.WithCancel(context.Background())
 	go p.run(ctx)
 	return b, o, out, cancel
@@ -104,18 +104,18 @@ func changed(w uint32, space uint64, f layout.Rect) WindowChanged {
 	return WindowChanged{Stamp: event.Now(), Window: w, Space: space, Frame: f}
 }
 
-func TestPutStepsConfirmFromChanges(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreStepsConfirmFromChanges(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
-	b.Publish(hiddenPut())
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(hiddenRestore())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move") // stage
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 100, H: 100}))
 	order(t, o, "frame")
 	b.Publish(changed(2, 100, layout.Rect{X: 11, Y: 10, W: 200, H: 201})) // within the band
 	order(t, o, "move")                                                   // home
 	b.Publish(changed(2, 200, layout.Rect{X: 11, Y: 10, W: 200, H: 201}))
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if rep.Cancelled || len(rep.Steps) != 3 {
 		t.Fatalf("report %+v", rep)
 	}
@@ -126,15 +126,15 @@ func TestPutStepsConfirmFromChanges(t *testing.T) {
 	}
 }
 
-func TestPutStepDeadline(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 30*time.Millisecond)
+func TestRestoreStepDeadline(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 30*time.Millisecond)
 	defer cancel()
-	b.Publish(hiddenPut())
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(hiddenRestore())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	order(t, o, "frame")
 	order(t, o, "move")
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	for _, s := range rep.Steps {
 		if s.Confirmed != 0 || len(s.Unconfirmed) != 1 || s.Unconfirmed[0] != 2 || s.Took < 30*time.Millisecond {
 			t.Fatalf("step %+v", s)
@@ -142,30 +142,30 @@ func TestPutStepDeadline(t *testing.T) {
 	}
 }
 
-func TestPutFrameOutsideBandDoesNotConfirm(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 50*time.Millisecond)
+func TestRestoreFrameOutsideBandDoesNotConfirm(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 50*time.Millisecond)
 	defer cancel()
-	b.Publish(hiddenPut())
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(hiddenRestore())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	b.Publish(changed(2, 100, layout.Rect{}))
 	order(t, o, "frame")
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 190, H: 200})) // 10 off
 	order(t, o, "move")
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if s := rep.Steps[1]; s.Confirmed != 0 || len(s.Unconfirmed) != 1 {
 		t.Fatalf("resize step %+v, want unconfirmed", s)
 	}
 }
 
-func TestPutCancelledByDisplayRun(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreCancelledByDisplayRun(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
-	b.Publish(hiddenPut())
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(hiddenRestore())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if !rep.Cancelled || len(rep.Steps) != 1 {
 		t.Fatalf("report %+v, want cancelled after one step", rep)
 	}
@@ -176,43 +176,43 @@ func TestPutCancelledByDisplayRun(t *testing.T) {
 	}
 }
 
-func TestPutCancelledByShutdown(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
-	b.Publish(hiddenPut())
-	expectEvent(t, out, PutStarted{}, time.Second)
+func TestRestoreCancelledByShutdown(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
+	b.Publish(hiddenRestore())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	cancel()
-	if rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded); !rep.Cancelled {
+	if rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded); !rep.Cancelled {
 		t.Fatalf("report %+v, want cancelled", rep)
 	}
 }
 
-func TestPutMoveOnlyWindowGoesHomeInOneStep(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreMoveOnlyWindowGoesHomeInOneStep(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
-	req := hiddenPut()
+	req := hiddenRestore()
 	req.Decisions[0].Move, req.Decisions[0].Resize = true, false
 	req.Decisions[0].Seen.Space = "s1"
 	req.Current.winSpace[2] = 100
 	b.Publish(req)
-	expectEvent(t, out, PutStarted{}, time.Second)
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	b.Publish(changed(2, 200, layout.Rect{}))
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if len(rep.Steps) != 1 || rep.Steps[0].Name != "home" || rep.Steps[0].Confirmed != 1 {
 		t.Fatalf("report %+v", rep)
 	}
 }
 
-func TestPutQueuedDisplayRunCancelsBeforeNextOrder(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreQueuedDisplayRunCancelsBeforeNextOrder(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
-	b.Publish(hiddenPut())
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(hiddenRestore())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 100, H: 100}))
 	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if !rep.Cancelled || len(rep.Steps) != 1 {
 		t.Fatalf("report %+v, want cancelled after one step", rep)
 	}
@@ -223,21 +223,21 @@ func TestPutQueuedDisplayRunCancelsBeforeNextOrder(t *testing.T) {
 	}
 }
 
-func TestPutDisplayRunCancelsAfterFailedOrders(t *testing.T) {
+func TestRestoreDisplayRunCancelsAfterFailedOrders(t *testing.T) {
 	b := bus.New()
 	o := &fakeOrders{calls: make(chan string, 10), moveErr: errors.New("refused")}
-	p := newPutter(b, o, func(fn func()) {
+	p := newRestorer(b, o, func(fn func()) {
 		b.Publish(DisplayBurstBegan{Stamp: event.Now()}) // queued before the step ends
 		fn()
 	})
-	out := b.Subscribe("t", PutStarted{}, PutEnded{})
+	out := b.Subscribe("t", RestoreStarted{}, RestoreEnded{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go p.run(ctx)
-	b.Publish(hiddenPut())
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(hiddenRestore())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if !rep.Cancelled || len(rep.Steps) != 1 {
 		t.Fatalf("report %+v, want cancelled after one step", rep)
 	}
@@ -276,18 +276,18 @@ func fsPicture(shown uint64, fs []uint64, fsWin ...uint32) *snapshot {
 	return p
 }
 
-// fullscreenPut asks for each of wids, in order, to be fullscreen on D1,
+// fullscreenRestore asks for each of wids, in order, to be fullscreen on D1,
 // with Current p.
-func fullscreenPut(p *snapshot, wids ...uint32) PutWanted {
+func fullscreenRestore(p *snapshot, wids ...uint32) RestoreWanted {
 	var ds []arrangement.Decision
 	for _, wid := range wids {
 		w, _ := p.window(wid)
-		ds = append(ds, arrangement.Decision{Kind: arrangement.Put, Window: int64(wid),
+		ds = append(ds, arrangement.Decision{Kind: arrangement.Restore, Window: int64(wid),
 			Seen: arrangement.Seen{Binding: wid, PID: w.OwnerPID, App: w.OwnerName, Title: w.Title,
 				Placement: arrangement.Placement{Space: p.idToKey[p.winSpace[wid]], Frame: w.Frame}},
 			Want: arrangement.FullscreenOn("D1"), Move: true})
 	}
-	return PutWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: ds}
+	return RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: ds}
 }
 
 // shows publishes Current p and D1 showing its shown space, as the screen
@@ -304,7 +304,7 @@ func attaches(b *bus.Bus, p *snapshot, wid uint32) {
 	b.Publish(WindowChanged{Stamp: event.Now(), Window: wid, Fullscreen: "D1"})
 }
 
-func stepNames(rep PutEnded) string {
+func stepNames(rep RestoreEnded) string {
 	var names []string
 	for _, s := range rep.Steps {
 		names = append(names, s.Name)
@@ -316,12 +316,12 @@ func stepNames(rep PutEnded) string {
 // given D1's visible frame; AXFullScreen is set only once that frame is
 // reported; its attach to fullscreen space 300 and D1's switch away confirm
 // that; then D1 is stepped back 300 -> 200 -> 100, each step confirmed.
-func TestPutFullscreenStagesFramesSetsFullscreenAndReturnsTheDisplay(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreFullscreenStagesFramesSetsFullscreenAndReturnsTheDisplay(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	vis := layout.Rect{X: 0, Y: 30, W: 2560, H: 1410}
-	b.Publish(fullscreenPut(fsPicture(100, nil), 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")                 // stage to the space D1 shows
 	noOrder(t, o, 100*time.Millisecond) // the frame waits for the window to be there
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
@@ -338,7 +338,7 @@ func TestPutFullscreenStagesFramesSetsFullscreenAndReturnsTheDisplay(t *testing.
 	shows(b, fsPicture(200, []uint64{300}, 2))
 	order(t, o, "left")
 	shows(b, fsPicture(100, []uint64{300}, 2))
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "stage frame fullscreen return return" || rep.Cancelled {
 		t.Fatalf("steps %q, cancelled %v; want stage frame fullscreen return return", got, rep.Cancelled)
 	}
@@ -355,8 +355,8 @@ func TestPutFullscreenStagesFramesSetsFullscreenAndReturnsTheDisplay(t *testing.
 
 // A staged window that already has D1's visible frame is not framed: the
 // frame step orders nothing and AXFullScreen follows the stage's confirm.
-func TestPutFullscreenSkipsTheFrameWhenTheWindowAlreadyHasIt(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreFullscreenSkipsTheFrameWhenTheWindowAlreadyHasIt(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	vis := layout.Rect{X: 0, Y: 30, W: 2560, H: 1410}
 	p := fsPicture(100, nil)
@@ -365,8 +365,8 @@ func TestPutFullscreenSkipsTheFrameWhenTheWindowAlreadyHasIt(t *testing.T) {
 			p.windows[i].Frame = vis
 		}
 	}
-	b.Publish(fullscreenPut(p, 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(p, 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	b.Publish(changed(2, 100, vis))
 	order(t, o, "fullscreen")
@@ -376,7 +376,7 @@ func TestPutFullscreenSkipsTheFrameWhenTheWindowAlreadyHasIt(t *testing.T) {
 	shows(b, fsPicture(200, []uint64{300}, 2))
 	order(t, o, "left")
 	shows(b, fsPicture(100, []uint64{300}, 2))
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "stage frame fullscreen return return" || rep.Cancelled {
 		t.Fatalf("steps %q, cancelled %v; want stage frame fullscreen return return", got, rep.Cancelled)
 	}
@@ -387,8 +387,8 @@ func TestPutFullscreenSkipsTheFrameWhenTheWindowAlreadyHasIt(t *testing.T) {
 }
 
 // A frame within the tolerance confirms the frame step; one 10 points off
-// does not, and the put ends with the step unconfirmed and no AXFullScreen.
-func TestPutFullscreenFrameConfirmsWithinTolerance(t *testing.T) {
+// does not, and the restore ends with the step unconfirmed and no AXFullScreen.
+func TestRestoreFullscreenFrameConfirmsWithinTolerance(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		got     layout.Rect
@@ -398,10 +398,10 @@ func TestPutFullscreenFrameConfirmsWithinTolerance(t *testing.T) {
 		{"10 points off", layout.Rect{X: 0, Y: 30, W: 2560, H: 1400}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, o, out, cancel := startPutter(t, 300*time.Millisecond)
+			b, o, out, cancel := startRestorer(t, 300*time.Millisecond)
 			defer cancel()
-			b.Publish(fullscreenPut(fsPicture(100, nil), 2))
-			expectEvent(t, out, PutStarted{}, time.Second)
+			b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
+			expectEvent(t, out, RestoreStarted{}, time.Second)
 			order(t, o, "move")
 			b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
 			order(t, o, "frame")
@@ -411,7 +411,7 @@ func TestPutFullscreenFrameConfirmsWithinTolerance(t *testing.T) {
 				return
 			}
 			noOrder(t, o, 400*time.Millisecond)
-			rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+			rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 			last := rep.Steps[len(rep.Steps)-1]
 			if stepNames(rep) != "stage frame" || last.Confirmed != 0 || !reflect.DeepEqual(last.Unconfirmed, []uint32{2}) {
 				t.Fatalf("report %+v, want stage then an unconfirmed frame step for window 2", rep)
@@ -420,35 +420,35 @@ func TestPutFullscreenFrameConfirmsWithinTolerance(t *testing.T) {
 	}
 }
 
-// A frame order that fails leaves the window unplaced: the put ends after
+// A frame order that fails leaves the window unplaced: the restore ends after
 // the frame step with no AXFullScreen.
-func TestPutFullscreenFrameOrderErrorEndsThePut(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 300*time.Millisecond)
+func TestRestoreFullscreenFrameOrderErrorEndsTheRestore(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 300*time.Millisecond)
 	defer cancel()
 	o.frameErr = errors.New("ax refused")
-	b.Publish(fullscreenPut(fsPicture(100, nil), 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
 	order(t, o, "frame")
 	noOrder(t, o, 100*time.Millisecond)
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	last := rep.Steps[len(rep.Steps)-1]
 	if stepNames(rep) != "stage frame" || !reflect.DeepEqual(last.Unconfirmed, []uint32{2}) {
 		t.Fatalf("report %+v, want stage then a frame step unplaced for window 2", rep)
 	}
 }
 
-// A stage the window server never reports ends the put after the stage
+// A stage the window server never reports ends the restore after the stage
 // step: no frame and no AXFullScreen are ordered.
-func TestPutFullscreenUnconfirmedStageEndsThePut(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 100*time.Millisecond)
+func TestRestoreFullscreenUnconfirmedStageEndsTheRestore(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 100*time.Millisecond)
 	defer cancel()
-	b.Publish(fullscreenPut(fsPicture(100, nil), 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "move")
 	noOrder(t, o, 300*time.Millisecond)
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if stepNames(rep) != "stage" || !reflect.DeepEqual(rep.Steps[0].Unconfirmed, []uint32{2}) {
 		t.Fatalf("report %+v, want one unconfirmed stage step for window 2", rep)
 	}
@@ -456,15 +456,15 @@ func TestPutFullscreenUnconfirmedStageEndsThePut(t *testing.T) {
 
 // A target display Current holds no visible frame for fails the staged
 // window without an order.
-func TestPutFullscreenFailsWithoutAVisibleFrame(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 300*time.Millisecond)
+func TestRestoreFullscreenFailsWithoutAVisibleFrame(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 300*time.Millisecond)
 	defer cancel()
 	p := fsPicture(100, nil)
 	p.displays[0].Visible = layout.Rect{}
-	b.Publish(fullscreenPut(p, 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(p, 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	noOrder(t, o, 100*time.Millisecond)
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if stepNames(rep) != "frame" || !reflect.DeepEqual(rep.Steps[0].Unconfirmed, []uint32{2}) {
 		t.Fatalf("report %+v, want one frame step with window 2 unplaced and no order", rep)
 	}
@@ -473,17 +473,17 @@ func TestPutFullscreenFailsWithoutAVisibleFrame(t *testing.T) {
 // Only the window's attach to a fullscreen space on the target display
 // confirms AXFullScreen: a change on the user space or fullscreen on another
 // display does not. Unconfirmed, with D1 still on 100, nothing is returned.
-func TestPutFullscreenIsConfirmedOnlyByTheAttachOnItsDisplay(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 200*time.Millisecond)
+func TestRestoreFullscreenIsConfirmedOnlyByTheAttachOnItsDisplay(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 200*time.Millisecond)
 	defer cancel()
 	p := fsPicture(100, nil)
 	p.winSpace[2] = 100 // already on the space D1 shows: no stage
-	b.Publish(fullscreenPut(p, 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(p, 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "fullscreen")
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
 	b.Publish(WindowChanged{Stamp: event.Now(), Window: 2, Fullscreen: "D2"})
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if len(rep.Steps) != 1 || rep.Steps[0].Name != "fullscreen" || rep.Steps[0].Confirmed != 0 || len(rep.Steps[0].Unconfirmed) != 1 {
 		t.Fatalf("report %+v, want one unconfirmed fullscreen step", rep)
 	}
@@ -492,13 +492,13 @@ func TestPutFullscreenIsConfirmedOnlyByTheAttachOnItsDisplay(t *testing.T) {
 
 // The window may attach before the display's switch is reported: the return
 // waits for the switch.
-func TestPutFullscreenWaitsForTheDisplayToLeaveItsSpace(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreFullscreenWaitsForTheDisplayToLeaveItsSpace(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	p := fsPicture(100, nil)
 	p.winSpace[2] = 100
-	b.Publish(fullscreenPut(p, 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(p, 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "fullscreen")
 	attaches(b, fsPicture(100, []uint64{300}, 2), 2) // D1 not switched yet
 	noOrder(t, o, 100*time.Millisecond)
@@ -507,7 +507,7 @@ func TestPutFullscreenWaitsForTheDisplayToLeaveItsSpace(t *testing.T) {
 	shows(b, fsPicture(200, []uint64{300}, 2))
 	order(t, o, "left")
 	shows(b, fsPicture(100, []uint64{300}, 2))
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "fullscreen return return" {
 		t.Fatalf("steps %q, want fullscreen return return", got)
 	}
@@ -515,19 +515,19 @@ func TestPutFullscreenWaitsForTheDisplayToLeaveItsSpace(t *testing.T) {
 
 // A switch that lands elsewhere (the key acted on another display, or the
 // user switched) leaves the return unconfirmed, and no further key is posted.
-func TestPutReturnStopsWhenTheSwitchLandsElsewhere(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 300*time.Millisecond)
+func TestRestoreReturnStopsWhenTheSwitchLandsElsewhere(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 300*time.Millisecond)
 	defer cancel()
 	p := fsPicture(100, nil)
 	p.winSpace[2] = 100
-	b.Publish(fullscreenPut(p, 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(p, 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "fullscreen")
 	shows(b, fsPicture(300, []uint64{300}, 2))
 	attaches(b, fsPicture(300, []uint64{300}, 2), 2)
 	order(t, o, "left")
 	b.Publish(SpaceShown{Stamp: event.Now(), Display: "D2", Space: 900})
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	last := rep.Steps[len(rep.Steps)-1]
 	if stepNames(rep) != "fullscreen return" || last.Confirmed != 0 || len(last.Unswitched) != 1 || last.Unswitched[0] != "D1" {
 		t.Fatalf("report %+v, want the return unconfirmed for D1", rep)
@@ -535,14 +535,14 @@ func TestPutReturnStopsWhenTheSwitchLandsElsewhere(t *testing.T) {
 	noOrder(t, o, 50*time.Millisecond)
 }
 
-// Two windows wanting fullscreen on D1 are put one after the other: the
+// Two windows wanting fullscreen on D1 are restored one after the other: the
 // second is staged, framed and made fullscreen only once D1 is back on 100.
-func TestPutTwoFullscreenWindowsOnOneDisplayOneAfterTheOther(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreTwoFullscreenWindowsOnOneDisplayOneAfterTheOther(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	vis := layout.Rect{X: 0, Y: 30, W: 2560, H: 1410}
-	b.Publish(fullscreenPut(fsPicture(100, nil), 1, 2)) // 1 on s1, shown; 2 on s2
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(fsPicture(100, nil), 1, 2)) // 1 on s1, shown; 2 on s2
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "fullscreen") // window 1: already on the shown space
 	shows(b, fsPicture(300, []uint64{300}, 1))
 	attaches(b, fsPicture(300, []uint64{300}, 1), 1)
@@ -561,7 +561,7 @@ func TestPutTwoFullscreenWindowsOnOneDisplayOneAfterTheOther(t *testing.T) {
 		order(t, o, "left")
 		shows(b, fsPicture(at, []uint64{300, 400}, 1, 2))
 	}
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "fullscreen return return stage frame fullscreen return return return" {
 		t.Fatalf("steps %q", got)
 	}
@@ -570,16 +570,16 @@ func TestPutTwoFullscreenWindowsOnOneDisplayOneAfterTheOther(t *testing.T) {
 // The first window's return is left unconfirmed, so D1 stays on its
 // fullscreen space: the second window, planned from that Current, has no
 // space to be staged to and fails without an order.
-func TestPutSecondFullscreenWindowFailsWhenTheDisplayWasNotReturned(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 200*time.Millisecond)
+func TestRestoreSecondFullscreenWindowFailsWhenTheDisplayWasNotReturned(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 200*time.Millisecond)
 	defer cancel()
-	b.Publish(fullscreenPut(fsPicture(100, nil), 1, 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(fsPicture(100, nil), 1, 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "fullscreen")
 	shows(b, fsPicture(300, []uint64{300}, 1))
 	attaches(b, fsPicture(300, []uint64{300}, 1), 1)
 	order(t, o, "left") // never confirmed: D1 stays on 300
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	last := rep.Steps[len(rep.Steps)-1]
 	if got := stepNames(rep); got != "fullscreen return fullscreen" || len(last.Unconfirmed) != 1 || last.Unconfirmed[0] != 2 {
 		t.Fatalf("report %+v (steps %q), want window 2's fullscreen failed after the unconfirmed return", rep, got)
@@ -589,19 +589,19 @@ func TestPutSecondFullscreenWindowFailsWhenTheDisplayWasNotReturned(t *testing.T
 
 // A return toward a space Current's order no longer lists is a failed
 // return: D1 is reported unswitched and no key is posted.
-func TestPutReturnTowardASpaceMissingFromTheOrderFails(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreReturnTowardASpaceMissingFromTheOrderFails(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	p := fsPicture(100, nil)
 	p.winSpace[2] = 100
-	b.Publish(fullscreenPut(p, 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(p, 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "fullscreen")
 	after := fsPicture(300, []uint64{300}, 2)
 	after.order["D1"] = []uint64{200, 300} // 100 gone
 	shows(b, after)
 	attaches(b, after, 2)
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	last := rep.Steps[len(rep.Steps)-1]
 	if got := stepNames(rep); got != "fullscreen return" || len(last.Unswitched) != 1 || last.Unswitched[0] != "D1" {
 		t.Fatalf("report %+v (steps %q), want the return unswitched for D1", rep, got)
@@ -613,17 +613,17 @@ func TestPutReturnTowardASpaceMissingFromTheOrderFails(t *testing.T) {
 }
 
 // With neither the attach nor the switch confirmed, D1 still shows the space
-// it showed when the put began: no key is posted and the window is reported
+// it showed when the restore began: no key is posted and the window is reported
 // unconfirmed.
-func TestPutNoReturnWhenTheDisplayDidNotMove(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 100*time.Millisecond)
+func TestRestoreNoReturnWhenTheDisplayDidNotMove(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 100*time.Millisecond)
 	defer cancel()
 	p := fsPicture(100, nil)
 	p.winSpace[2] = 100
-	b.Publish(fullscreenPut(p, 2))
-	expectEvent(t, out, PutStarted{}, time.Second)
+	b.Publish(fullscreenRestore(p, 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "fullscreen")
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "fullscreen" || len(rep.Steps[0].Unconfirmed) != 1 || rep.Steps[0].Unconfirmed[0] != 2 {
 		t.Fatalf("report %+v (steps %q), want window 2 unconfirmed and no return", rep, got)
 	}
@@ -676,20 +676,20 @@ func showsOn(b *bus.Bus, p *snapshot, d string) {
 }
 
 // Window 2 is fullscreen on D1 (space 400, not shown) and belongs fullscreen
-// on D2. The put steps D1 to 400, clears AXFullScreen, confirmed by the
+// on D2. The restore steps D1 to 400, clears AXFullScreen, confirmed by the
 // window's attach to a user space, then stages, frames and fullscreens the
 // window on D2, steps D2 back, and last steps D1 back to 100.
-func TestPutExitsFullscreenBeforeAFullscreenTargetOnAnotherDisplay(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreExitsFullscreenBeforeAFullscreenTargetOnAnotherDisplay(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	p := twoDisplays(2)
 	land := layout.Rect{X: 10, Y: 10, W: 200, H: 200}
 	visD2 := layout.Rect{X: -1470, Y: 283, W: 1470, H: 923}
-	b.Publish(PutWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
-		Kind: arrangement.Put, Window: 2,
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
+		Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.FullscreenOn("D2"), Move: true}}})
-	expectEvent(t, out, PutStarted{}, time.Second)
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "right") // D1 100 -> 200
 	showsOn(b, showing(twoDisplays(2), "D1", 200), "D1")
 	order(t, o, "right") // D1 200 -> 400
@@ -721,7 +721,7 @@ func TestPutExitsFullscreenBeforeAFullscreenTargetOnAnotherDisplay(t *testing.T)
 	showsOn(b, showing(fs, "D2", 300), "D2")
 	order(t, o, "left") // D1 200 -> 100, last
 	showsOn(b, showing(fs, "D1", 100), "D1")
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "show show exit stage frame fullscreen return return" || rep.Cancelled {
 		t.Fatalf("steps %q, cancelled %v; want show show exit stage frame fullscreen return return", got, rep.Cancelled)
 	}
@@ -736,20 +736,20 @@ func TestPutExitsFullscreenBeforeAFullscreenTargetOnAnotherDisplay(t *testing.T)
 	noOrder(t, o, 50*time.Millisecond)
 }
 
-// Window 2 is fullscreen on D1 and belongs on s2 at a frame: the put steps
+// Window 2 is fullscreen on D1 and belongs on s2 at a frame: the restore steps
 // D1 to the fullscreen space, clears AXFullScreen, resizes the window where
 // it lands (s2, which D1 then shows) and steps D1 back to 100.
-func TestPutExitsFullscreenForAPlacementTarget(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreExitsFullscreenForAPlacementTarget(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	p := twoDisplays(2)
 	land := layout.Rect{X: 10, Y: 10, W: 200, H: 200}
 	want := layout.Rect{X: 300, Y: 200, W: 900, H: 700}
-	b.Publish(PutWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
-		Kind: arrangement.Put, Window: 2,
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
+		Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.Placement{Space: "s2", Frame: want}, Move: true, Resize: true}}})
-	expectEvent(t, out, PutStarted{}, time.Second)
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "right")
 	showsOn(b, showing(twoDisplays(2), "D1", 200), "D1")
 	order(t, o, "right")
@@ -766,7 +766,7 @@ func TestPutExitsFullscreenForAPlacementTarget(t *testing.T) {
 	b.Publish(changed(2, 200, want))
 	order(t, o, "left") // D1 200 -> 100
 	showsOn(b, exited(twoDisplays(2), 2, 200, want), "D1")
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "show show exit resize return" || rep.Cancelled {
 		t.Fatalf("steps %q, cancelled %v; want show show exit resize return", got, rep.Cancelled)
 	}
@@ -774,17 +774,17 @@ func TestPutExitsFullscreenForAPlacementTarget(t *testing.T) {
 }
 
 // When the exit never confirms (the app ignores AXFullScreen), the window
-// stays fullscreen, the put reports the exit unconfirmed, and the display is
+// stays fullscreen, the restore reports the exit unconfirmed, and the display is
 // still stepped back to the space it showed.
-func TestPutStepsTheDisplayBackAfterAFailedExit(t *testing.T) {
-	b, o, out, cancel := startPutter(t, 300*time.Millisecond)
+func TestRestoreStepsTheDisplayBackAfterAFailedExit(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 300*time.Millisecond)
 	defer cancel()
 	p := twoDisplays(2)
-	b.Publish(PutWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
-		Kind: arrangement.Put, Window: 2,
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
+		Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.FullscreenOn("D2"), Move: true}}})
-	expectEvent(t, out, PutStarted{}, time.Second)
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "right")
 	showsOn(b, showing(twoDisplays(2), "D1", 200), "D1")
 	order(t, o, "right")
@@ -795,7 +795,7 @@ func TestPutStepsTheDisplayBackAfterAFailedExit(t *testing.T) {
 	showsOn(b, showing(twoDisplays(2), "D1", 200), "D1")
 	order(t, o, "left") // D1 200 -> 100
 	showsOn(b, showing(twoDisplays(2), "D1", 100), "D1")
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "show show exit return return" {
 		t.Fatalf("steps %q, want show show exit return return", got)
 	}
@@ -805,20 +805,20 @@ func TestPutStepsTheDisplayBackAfterAFailedExit(t *testing.T) {
 	noOrder(t, o, 50*time.Millisecond)
 }
 
-// The display shows the window's own fullscreen space when the put starts:
+// The display shows the window's own fullscreen space when the restore starts:
 // nothing to show, the exit runs, and there is no space to return to, since
 // the exit destroyed the one it showed.
-func TestPutExitDoesNotReturnToTheDestroyedFullscreenSpace(t *testing.T) {
-	b, o, out, cancel := startPutter(t, time.Second)
+func TestRestoreExitDoesNotReturnToTheDestroyedFullscreenSpace(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
 	defer cancel()
 	p := showing(twoDisplays(2), "D1", 400)
 	land := layout.Rect{X: 10, Y: 10, W: 200, H: 200}
 	want := layout.Rect{X: 300, Y: 200, W: 900, H: 700}
-	b.Publish(PutWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
-		Kind: arrangement.Put, Window: 2,
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
+		Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, PID: 11, App: "B", Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.Placement{Space: "s2", Frame: want}, Move: true, Resize: true}}})
-	expectEvent(t, out, PutStarted{}, time.Second)
+	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "exit")
 	after := exited(showing(twoDisplays(2), "D1", 200), 2, 200, land)
 	delete(after.fsSpace, 400)
@@ -828,7 +828,7 @@ func TestPutExitDoesNotReturnToTheDestroyedFullscreenSpace(t *testing.T) {
 	b.Publish(SpaceShown{Stamp: event.Now(), Display: "D1", Space: 200})
 	order(t, o, "frame")
 	b.Publish(changed(2, 200, want))
-	rep := expectEvent(t, out, PutEnded{}, time.Second).(PutEnded)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if got := stepNames(rep); got != "exit resize" || rep.Cancelled {
 		t.Fatalf("steps %q, cancelled %v; want exit resize", got, rep.Cancelled)
 	}

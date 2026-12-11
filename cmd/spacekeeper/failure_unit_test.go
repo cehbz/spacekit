@@ -112,19 +112,19 @@ func TestPruneFailuresReachBothLogs(t *testing.T) {
 	reachedBoth(t, file, u, "prune stream failed: ")
 }
 
-// A failed put names its window's title apart, so the unified log can keep
+// A failed restore names its window's title apart, so the unified log can keep
 // it private; watch.log has the line as before.
-func TestPutFailureReachesBothLogsWithTheTitleApart(t *testing.T) {
+func TestRestoreFailureReachesBothLogsWithTheTitleApart(t *testing.T) {
 	file, u := captureFailures(t)
-	logDecisions("put ended", []arrangement.Decision{{Kind: arrangement.Failed, Window: 7,
+	logDecisions("restore ended", []arrangement.Decision{{Kind: arrangement.Failed, Window: 7,
 		Seen: arrangement.Seen{Binding: 13, App: "Google Chrome", Title: "Login | Charles Schwab Brokerage",
 			Placement: arrangement.Placement{Space: "972AEF80-1F7C-4B2B-9C58-8C3C7E5A6F10", Frame: layout.Rect{X: 99, Y: 55, W: 814, H: 89}}},
 		Want: arrangement.Placement{Space: "D1962D28-0000-0000-0000-000000000000", Frame: layout.Rect{X: 0, Y: 25, W: 1470, H: 900}}}})
-	line := "put failed: Google Chrome | Login | Charles Schwab B at 972AEF80 99,55 814x89; target D1962D28 0,25 1470x900"
+	line := "restore failed: Google Chrome | Login | Charles Schwab B at 972AEF80 99,55 814x89; target D1962D28 0,25 1470x900"
 	if !strings.Contains(file.String(), line+"\n") {
 		t.Fatalf("watch.log:\n%s\nwant a line %q", file.String(), line)
 	}
-	want := titledFailure("put failed: Google Chrome | ", "Login | Charles Schwab B", " at 972AEF80 99,55 814x89; target D1962D28 0,25 1470x900")
+	want := titledFailure("restore failed: Google Chrome | ", "Login | Charles Schwab B", " at 972AEF80 99,55 814x89; target D1962D28 0,25 1470x900")
 	if got := u.failures(); len(got) != 1 || got[0] != want {
 		t.Fatalf("unified log got %+v, want %+v", got, want)
 	}

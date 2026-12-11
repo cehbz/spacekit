@@ -72,9 +72,9 @@ type TargetChanged struct {
 	Decisions []arrangement.Decision
 }
 
-// PutWanted asks for dirty windows to be put where they should be, with the
+// RestoreWanted asks for dirty windows to be restored where they should be, with the
 // Current and spaces the reconciliation ran on.
-type PutWanted struct {
+type RestoreWanted struct {
 	event.Stamp
 	Arr       int64
 	Current   *snapshot
@@ -82,13 +82,13 @@ type PutWanted struct {
 	Decisions []arrangement.Decision
 }
 
-type PutStarted struct {
+type RestoreStarted struct {
 	event.Stamp
 	Windows int
 }
 
-// PutStep is one step of a put as it ended.
-type PutStep struct {
+// RestoreStep is one step of a restore as it ended.
+type RestoreStep struct {
 	Name        string
 	Took        time.Duration
 	Confirmed   int
@@ -96,13 +96,13 @@ type PutStep struct {
 	Unswitched  []string // displays the step's space switch did not reach
 }
 
-type PutEnded struct {
+type RestoreEnded struct {
 	event.Stamp
-	Steps     []PutStep
+	Steps     []RestoreStep
 	Cancelled bool
 }
 
-func (p PutEnded) String() string {
+func (p RestoreEnded) String() string {
 	var parts []string
 	for _, s := range p.Steps {
 		part := fmt.Sprintf("%s %d confirmed in %s", s.Name, s.Confirmed, s.Took.Round(time.Millisecond))
@@ -111,7 +111,7 @@ func (p PutEnded) String() string {
 		}
 		parts = append(parts, part)
 	}
-	line := "put: " + strings.Join(parts, "; ")
+	line := "restore: " + strings.Join(parts, "; ")
 	if p.Cancelled {
 		line += " (cancelled)"
 	}

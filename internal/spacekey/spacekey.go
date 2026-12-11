@@ -73,7 +73,7 @@ func Step(right bool) error {
 
 // StepOn posts the shortcut as Step does with the pointer moved to the
 // centre of the display whose UUID is display, held there for pointerHold,
-// then put back. Nothing is posted unless the pointer reached display.
+// then moved back. Nothing is posted unless the pointer reached display.
 func StepOn(display string, right bool) (err error) {
 	cs := C.CString(display)
 	defer C.free(unsafe.Pointer(cs))

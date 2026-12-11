@@ -74,7 +74,7 @@ func summary(e store.Entry) string {
 		counts[ev.Kind]++
 	}
 	var parts []string
-	for _, k := range []string{"adopted", "bound", "dirty", "put", "clean", "failed", "unkept", "undone", "repaired", "released", "gave up"} {
+	for _, k := range []string{"adopted", "bound", "dirty", "restored", "clean", "failed", "unkept", "undone", "repaired", "released", "gave up"} {
 		if counts[k] > 0 {
 			parts = append(parts, k+" "+strconv.Itoa(counts[k]))
 		}
@@ -101,7 +101,7 @@ func placement(p *arrangement.Placement) string {
 	return placementText(*p)
 }
 
-// undoCmd reverts one change; the running agent puts the windows back at its
+// undoCmd reverts one change; the running agent restores the windows back at its
 // next reconciliation.
 func undoCmd(arg string) error {
 	id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
@@ -121,12 +121,12 @@ func undoCmd(arg string) error {
 	if skipped > 0 {
 		fmt.Printf(", left %d that changed again since", skipped)
 	}
-	fmt.Println("; the agent puts them back at its next reconciliation")
+	fmt.Println("; the agent restores them at its next reconciliation")
 	return nil
 }
 
 // dirtyCmd marks every window of the current arrangement dirty; the running
-// agent puts them back at its next reconciliation.
+// agent restores them at its next reconciliation.
 func dirtyCmd() error {
 	s, err := readAll()
 	if err != nil {
@@ -145,7 +145,7 @@ func dirtyCmd() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%d window(s) marked dirty; the agent puts them back at its next reconciliation\n", n)
+	fmt.Printf("%d window(s) marked dirty; the agent restores them at its next reconciliation\n", n)
 	return nil
 }
 

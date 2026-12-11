@@ -46,7 +46,7 @@ install: $(addprefix $(PREFIX)/,$(BINS))
 test:
 	go test ./...
 
-# The spacekeeper agent (`spacekeeper watch`): keeps the arrangement and puts
+# The spacekeeper agent (`spacekeeper watch`): keeps the arrangement and restores
 # windows back. Replaces the earlier separate save and restore agents, which
 # it unloads.
 LEGACY_AGENTS := bz.ceh.spacekeeper-save bz.ceh.spacekeeper-restore

@@ -13,7 +13,7 @@ import (
 func TestExplainLinesInterleaveDecisionsAndRawEventsByTime(t *testing.T) {
 	t0 := time.Date(2026, 11, 10, 17, 54, 12, 428_000_000, time.Local)
 	steps := []store.Step{
-		{At: t0.Add(544 * time.Millisecond), Change: 1382, Cause: "window settled", Kind: "put"},
+		{At: t0.Add(544 * time.Millisecond), Change: 1382, Cause: "window settled", Kind: "restored"},
 		{At: t0.Add(1080 * time.Millisecond), Change: 1385, Cause: "window settled", Kind: "adopted",
 			Opened: &arrangement.Placement{Space: "67A5E710-8641-4BAC-B07D-1DA2BEE18754", Frame: layout.Rect{X: 0, Y: 30, W: 1279, H: 1410}}},
 	}
@@ -24,13 +24,13 @@ func TestExplainLinesInterleaveDecisionsAndRawEventsByTime(t *testing.T) {
 		{At: t0.Add(545 * time.Millisecond), Kind: "target changed", Payload: `{"Decisions":[{"Kind":3,"Window":77,"Seen":{"Binding":9432}}]}`}, // duplicated by the decision line: left out
 		{At: t0.Add(549 * time.Millisecond), Kind: "window detached", Payload: `{"Window":9432,"Space":4}`},
 		{At: t0.Add(549 * time.Millisecond), Kind: "window attached", Payload: `{"Window":359,"Space":6}`}, // another window: left out
-		{At: t0.Add(560 * time.Millisecond), Kind: "put ended", Payload: `{"Steps":[{"Name":"home","Took":18879666,"Confirmed":1,"Unconfirmed":null}],"Cancelled":false}`},
+		{At: t0.Add(560 * time.Millisecond), Kind: "restore ended", Payload: `{"Steps":[{"Name":"home","Took":18879666,"Confirmed":1,"Unconfirmed":null}],"Cancelled":false}`},
 	}
 	got := explainLines(steps, raws, 9432)
 	want := []string{
 		"17:54:12.428  window attached      space 4",
 		"17:54:12.438  window changed       space 4 at 81,447 1118x576",
-		"17:54:12.972  put                  #1382 window settled",
+		"17:54:12.972  restored             #1382 window settled",
 		"17:54:12.977  window detached      space 4",
 		"17:54:13.508  adopted              #1385 window settled → 67A5E710 0,30 1279x1410",
 	}
@@ -42,12 +42,12 @@ func TestExplainLinesInterleaveDecisionsAndRawEventsByTime(t *testing.T) {
 func TestExplainLinesKeepRawEventsNamingTheWindowAsABinding(t *testing.T) {
 	t0 := time.Date(2026, 11, 10, 17, 54, 12, 0, time.Local)
 	raws := []store.Raw{
-		{At: t0, Kind: "put wanted", Payload: `{"Arr":1,"Decisions":[{"Kind":3,"Window":77,"Seen":{"Binding":9432,"Title":"Save"}}]}`},
-		{At: t0, Kind: "put wanted", Payload: `{"Arr":1,"Decisions":[{"Kind":3,"Window":78,"Seen":{"Binding":94321,"Title":"x"}}]}`},
+		{At: t0, Kind: "restore wanted", Payload: `{"Arr":1,"Decisions":[{"Kind":3,"Window":77,"Seen":{"Binding":9432,"Title":"Save"}}]}`},
+		{At: t0, Kind: "restore wanted", Payload: `{"Arr":1,"Decisions":[{"Kind":3,"Window":78,"Seen":{"Binding":94321,"Title":"x"}}]}`},
 	}
 	got := explainLines(nil, raws, 9432)
-	if len(got) != 1 || !strings.HasPrefix(got[0], "17:54:12.000  put wanted") {
-		t.Fatalf("lines = %q, want the one put naming binding 9432", got)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "17:54:12.000  restore wanted") {
+		t.Fatalf("lines = %q, want the one restore naming binding 9432", got)
 	}
 }
 
@@ -83,7 +83,7 @@ func TestMatchWindowsByAppOrTitleIgnoringCase(t *testing.T) {
 }
 
 // inspect W shows a fullscreen target, the adopt that opened it, and the
-// change that put the window on a fullscreen space, each as fullscreen@ and
+// change that restored the window on a fullscreen space, each as fullscreen@ and
 // the display.
 func TestInspectShowsTheFullscreenForm(t *testing.T) {
 	d := "37D8832A-2D66-02CA-B9F7-8F30A301B230"
