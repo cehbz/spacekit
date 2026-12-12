@@ -30,15 +30,14 @@ int sk_app_hidden(int pid) {
 	}
 }
 
-// Asks the app running as pid to hide (hidden 1) or unhide (hidden 0): 0
-// when the request was delivered, 1 when it could not be delivered (the app
-// quit or can't be hidden), -1 when no running app has the pid. The app's
-// did-hide or did-unhide notification reports the outcome.
+// Asks the app running as pid to hide (hidden 1) or unhide (hidden 0) and
+// returns what AppKit returned, 1 for YES and 0 for NO, or -1 when no
+// running app has the pid; appHiddenResult (skylight.go) reads the answer.
+// The app's did-hide or did-unhide notification reports the outcome.
 int sk_app_set_hidden(int pid, int hidden) {
 	@autoreleasepool {
 		NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
 		if (!a) return -1;
-		BOOL ok = hidden ? [a hide] : [a unhide];
-		return ok ? 0 : 1;
+		return (hidden ? [a hide] : [a unhide]) ? 1 : 0;
 	}
 }

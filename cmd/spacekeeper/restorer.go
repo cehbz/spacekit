@@ -179,7 +179,7 @@ func appStep(name string, ds []arrangement.AppDecision) step {
 				order = o.hide
 			}
 			if err := order(pid); err != nil {
-				log.Printf("%s %s (pid %d): %v", name, d.Seen.Name, pid, err)
+				failures.fail(failf("%s %s (pid %d): %v", name, d.Seen.Name, pid, err))
 				w.unordered = append(w.unordered, pid)
 				continue
 			}

@@ -404,8 +404,7 @@ func AppHidden(pid int) (bool, error) {
 }
 
 // HideApp asks the app running as pid to hide; its did-hide notification
-// confirms it. An error is a request that could not be delivered or a pid
-// no running app has.
+// confirms it. An error is ErrAppKitYes or ErrNoApp.
 func HideApp(pid int) error { return setAppHidden(pid, 1) }
 
 // UnhideApp asks the app running as pid to unhide; its did-unhide
@@ -413,13 +412,35 @@ func HideApp(pid int) error { return setAppHidden(pid, 1) }
 func UnhideApp(pid int) error { return setAppHidden(pid, 0) }
 
 func setAppHidden(pid int, hidden C.int) error {
-	switch C.sk_app_set_hidden(C.int(pid), hidden) {
-	case 0:
+	return appHiddenResult(pid, int(C.sk_app_set_hidden(C.int(pid), hidden)))
+}
+
+// sk_app_set_hidden's answers: AppKit's return, or no running app.
+const (
+	appKitNo     = 0
+	appKitYes    = 1
+	noRunningApp = -1
+)
+
+// ErrAppKitYes is AppKit's YES to a hide or unhide, which on macOS 27.2.1
+// means the request was not sent; once every hide and show returns it, macOS
+// has fixed AppKit's check and appHiddenResult must take YES as sent.
+var ErrAppKitYes = errors.New("AppKit returned YES, a request not sent on macOS 27.2.1; " +
+	"if every hide and show returns it, AppKit's check is fixed and skylight's appHiddenResult must flip")
+
+// appHiddenResult maps sk_app_set_hidden's answer for pid to an error. On
+// macOS 27.2.1 NSRunningApplication's hide and unhide return
+// _LSSendNotification(...) != 0, and that call returns 0 once it has sent
+// the request, so AppKit's NO is a request sent, the reverse of its header,
+// and its YES one that was not.
+func appHiddenResult(pid, answer int) error {
+	switch answer {
+	case appKitNo:
 		return nil
-	case -1:
+	case noRunningApp:
 		return fmt.Errorf("app %d: %w", pid, ErrNoApp)
 	}
-	return fmt.Errorf("app %d: the request could not be delivered", pid)
+	return fmt.Errorf("app %d: %w", pid, ErrAppKitYes)
 }
 
 // BundleIDForPID resolves a process's bundle identifier, "" if none.

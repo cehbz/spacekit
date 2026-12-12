@@ -142,6 +142,16 @@ func TestAppRestoreFailureReachesBothLogs(t *testing.T) {
 	reachedBoth(t, file, u, line)
 }
 
+// A hide or show the restorer could not order, such as one AppKit answered
+// YES, reaches both logs, since a YES may mean macOS fixed AppKit's check.
+func TestAppOrderFailureReachesBothLogs(t *testing.T) {
+	file, u := captureFailures(t)
+	o := &fakeOrders{calls: make(chan string, 1), appErr: errors.New("app 21: AppKit returned YES")}
+	line := appRestore(running(arrangement.App{Bundle: "jp.naver.line.mac", Name: "LINE"}, 21), true)
+	appStep("hide", []arrangement.AppDecision{line}).issue(o, nil)
+	reachedBoth(t, file, u, "hide LINE (pid 21): app 21: AppKit returned YES")
+}
+
 // spaceListFails is a fakeReader whose space list cannot be read.
 type spaceListFails struct{ *fakeReader }
 
