@@ -344,3 +344,24 @@ func TestTwoWindowsAnAppQuitWithPairWithTheRelaunchsWindowsBySizeAndPlace(t *tes
 		t.Fatalf("window 13, at window 2's frame, bound to record %d, want %d", got, recs[2])
 	}
 }
+
+// A lone window its app closed more than 2 s before quitting is not carried
+// over, with no later window end in between: its window after the relaunch
+// is a new window, adopted where it is.
+func TestALoneWindowClosedMoreThanTwoSecondsBeforeItsAppQuitIsNotCarriedOver(t *testing.T) {
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
+	quitB(b, clock, 11, 3*time.Second, 2)
+	clock.advance(3 * time.Second)
+	launchAt(b, clock, 21)
+	clock.advance(time.Second)
+	backOnS1(b, 21, layout.LiveWindow{ID: 12, Frame: bTwo})
+	ds, _ := reconcileOf(t, out, 12)
+	if got := boundTo(t, st, 12); got == recs[2] {
+		t.Fatalf("window 12 bound to window 2's record %d, closed 3 s before the quit; want a new window", got)
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
+		t.Fatalf("window 12: %v, want adopted where it is", ks)
+	}
+}
