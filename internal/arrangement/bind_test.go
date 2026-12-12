@@ -535,3 +535,18 @@ func TestBindPairingThatBeatsANewWindowByExactlyTheMarginBindsBesideASecondFresh
 		t.Fatalf("got %v, want 900->1 (advantage exactly the margin) and 901->2 (its title)", got)
 	}
 }
+
+// A window its app quit with gains the carry-over ratio within 5 minutes of
+// the app's relaunch: a fresh window at its frame on another space with another title,
+// which is a new window against an ordinary record, binds to it.
+func TestBindAWindowItsAppQuitWithGainsTheCarryOverRatio(t *testing.T) {
+	pending(t)
+	rec := left(1, "old title", "S2", odd)
+	if got := Bind([]Seen{fresh(900, "renamed tab", odd)}, []Stored{rec}, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
+		t.Fatalf("got %v, want nothing: frame and recency alone fall short of the margin", got)
+	}
+	rec.QuitWith = true
+	if got := Bind([]Seen{fresh(900, "renamed tab", odd)}, []Stored{rec}, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); got[900] != 1 {
+		t.Fatalf("got %v, want 900->1: a window its app quit with gains the carry-over ratio", got)
+	}
+}

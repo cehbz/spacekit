@@ -15,10 +15,11 @@ type Stored struct {
 	App
 	Title string
 	Placement
-	Placed  bool   // has an open placement in the arrangement being reconciled
-	Session int64  // login session (start, unix seconds) of its latest binding; 0 if it has none
-	Binding uint32 // window-server id in that login session
-	Missed  int    // logins since its latest binding in which its app had a bound window
+	Placed   bool   // has an open placement in the arrangement being reconciled
+	Session  int64  // login session (start, unix seconds) of its latest binding; 0 if it has none
+	Binding  uint32 // window-server id in that login session
+	Missed   int    // logins since its latest binding in which its app had a bound window
+	QuitWith bool   // one of the windows its app quit with, scored within 5 minutes of the app's relaunch
 }
 
 // Curve is a piecewise-linear log-likelihood ratio over a distance in
@@ -39,6 +40,7 @@ type Params struct {
 	Recency   []float64 // per Missed count, the last for any higher
 	NewLogin  float64   // a fresh window is a new window, in a login's first reconciliation
 	NewOther  float64   // a fresh window is a new window, in any other reconciliation
+	CarryOver float64   // the candidate is one of the windows its app quit with, within 5 minutes of the app's relaunch
 	Margin    float64   // a pairing is kept when the best pairing beats the best without it by this much
 }
 
@@ -58,6 +60,7 @@ func DefaultParams() Params {
 		Recency:   []float64{0.7, -1, -1.5, -3.6},
 		NewLogin:  -0.3,
 		NewOther:  2.5,
+		CarryOver: 1.5,
 		Margin:    1,
 	}
 }
