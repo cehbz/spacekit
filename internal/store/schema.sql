@@ -129,3 +129,20 @@ CREATE TABLE app_event (
   app_id    INTEGER NOT NULL REFERENCES app(id),
   kind      TEXT    NOT NULL
 );
+
+-- An app's last quit that ended windows (DESIGN.md, App): its login session
+-- (start, unix seconds), its termination (unix ms), and its relaunch, the
+-- app's first launch after it in the session (unix ms; NULL until then).
+CREATE TABLE app_quit (
+  app_id     INTEGER PRIMARY KEY REFERENCES app(id),
+  session    INTEGER NOT NULL,
+  at         INTEGER NOT NULL,
+  relaunched INTEGER
+);
+
+-- The windows an app quit with.
+CREATE TABLE quit_window (
+  app_id    INTEGER NOT NULL REFERENCES app_quit(app_id),
+  window_id INTEGER NOT NULL REFERENCES window(id),
+  PRIMARY KEY (app_id, window_id)
+);

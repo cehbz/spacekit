@@ -45,7 +45,11 @@ import (
 // app's launch is a change to its app's hidden state at the app's first
 // comparison after it, which waits for the app's window. An app's failed
 // restore is reported at the first comparison after the restore ends, and
-// left as it is at any other.
+// left as it is at any other. An app's termination records the windows it quit
+// with, those whose bindings ended in the 2 s before, and its next launch in the
+// login session is its relaunch; a fresh window within 5 minutes of a relaunch
+// is scored with the carry-over ratio against the windows its app quit with
+// (DESIGN.md, App, Binding).
 type model struct {
 	b              *bus.Bus
 	sub            *bus.Subscription
@@ -64,6 +68,7 @@ type model struct {
 	displaySettled time.Time
 	grace          time.Duration   // after displays settle, window changes are the display change's
 	lastRestore    map[uint32]bool // the windows of the restore that ended last
+	ended          []endedWindow   // window-server ids ended within quitGap of the latest, for an app's termination
 	restoreEnded   time.Time
 	restoreGrace   time.Duration // after a restore ends, its windows' changes are the restore's
 	started        bool
@@ -126,14 +131,48 @@ func (p *pendingReconcile) addApps(apps map[int]bool) {
 	}
 }
 
+// quitGap is how long before an app's termination a window's end counts
+// toward the app's quit: macOS ends an app's windows just before it reports
+// the app's end (DESIGN.md, App).
+const quitGap = 2 * time.Second
+
+// endedWindow is a window-server id's end, from its destroy event.
+type endedWindow struct {
+	wid uint32
+	at  time.Time
+}
+
 // newModel subscribes at once.
 func newModel(b *bus.Bus, st *store.Store, cfg config) *model {
 	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, restoreGrace: restoreGrace,
 		logins: map[int64]*loginState{}, launched: map[int]bool{}, launchedHeld: map[int]bool{}, restoredApps: map[int]bool{},
 		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, RestoreEnded{}, Tick{},
-			AppChanged{}, event.AppLaunched{},
+			AppChanged{}, event.AppLaunched{}, event.WindowDestroyed{}, event.AppTerminated{},
 			event.SessionLocked{}, event.SessionUnlocked{}, event.ScreensSlept{}, event.ScreensWoke{},
 			event.SystemSleeping{}, event.SystemWoke{}, event.PoweringOff{})}
+}
+
+// quit records the windows an app quit with (DESIGN.md, App): the
+// window-server ids that ended within quitGap before its running app
+// terminated, bound in this login session to windows of the app.
+func (m *model) quit(e event.AppTerminated) {
+	var wids []uint32
+	for _, w := range m.ended {
+		if !w.at.Before(e.At.Add(-quitGap)) && !w.at.After(e.At) {
+			wids = append(wids, w.wid)
+		}
+	}
+	if len(wids) == 0 {
+		return
+	}
+	n, err := m.st.RecordQuit(e.App, m.session(), e.At, wids)
+	if err != nil {
+		failures.fail(failf("%s (pid %d) quit: %v", e.Name, e.PID, err))
+		return
+	}
+	if n > 0 {
+		log.Printf("%s (pid %d) quit with %d window(s)", e.Name, e.PID, n)
+	}
 }
 
 func (m *model) run(ctx context.Context) {
@@ -171,6 +210,19 @@ func (m *model) handle(e event.Event) {
 		if m.hold.locked || m.hold.asleep || m.hold.poweringOff {
 			m.launchedHeld[e.PID] = true
 		}
+		if err := m.st.Relaunched(e.App, m.session(), e.At); err != nil {
+			failures.fail(failf("%s (pid %d) launched: relaunch: %v", e.Name, e.PID, err))
+		}
+	case event.WindowDestroyed:
+		keep := m.ended[:0]
+		for _, w := range m.ended {
+			if !w.at.Before(e.At.Add(-quitGap)) {
+				keep = append(keep, w)
+			}
+		}
+		m.ended = append(keep, endedWindow{e.Window, e.At})
+	case event.AppTerminated:
+		m.quit(e)
 	case DisplayQuiet:
 		m.hold.display = false
 		m.displaySettled = time.Now()
@@ -554,7 +606,8 @@ func (m *model) orderable(d arrangement.Decision, resolved map[string]uint64) bo
 // pairs them as one call would, since binding pairs each app's windows on their
 // own. It returns the records and the bindings it made; the caller treats those
 // windows' changes as the system's. A record is a candidate once its id is
-// absent from the whole window list.
+// absent from the whole window list. A record its app quit with, within 5
+// minutes of the app's relaunch, gains the carry-over ratio.
 func (m *model) rebind(arr int64, session, now time.Time, cause string, login *loginState, recorded []arrangement.Recorded, seen []arrangement.Seen) ([]arrangement.Recorded, map[uint32]bool, error) {
 	claimed := make(map[uint32]bool, len(recorded))
 	for _, r := range recorded {
@@ -572,6 +625,13 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login *l
 	stored, err := m.st.Stored(arr)
 	if err != nil {
 		return nil, nil, err
+	}
+	quitWith, err := m.st.QuitWithRelaunchedSince(session, now.Add(-store.PresentWithin))
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range stored {
+		stored[i].QuitWith = quitWith[stored[i].Window]
 	}
 	live := make(map[uint32]bool, len(m.pic.all))
 	for _, l := range m.pic.all {

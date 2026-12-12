@@ -111,7 +111,6 @@ func boundTo(t *testing.T, st *store.Store, wid uint32) int64 {
 // window the app ended when it quit, on another space and with another
 // title, and is restored to its target: iTerm's update.
 func TestRelaunchedAppsWindowBindsToTheWindowItsAppEndedAndIsRestored(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -137,7 +136,6 @@ func TestRelaunchedAppsWindowBindsToTheWindowItsAppEndedAndIsRestored(t *testing
 // before and is not, so after the relaunch window 2's frame is a new window,
 // adopted where it is, and window 3's binds to its record.
 func TestAWindowClosedMoreThanTwoSecondsBeforeItsAppQuitIsNotCarriedOver(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -166,7 +164,6 @@ func TestAWindowClosedMoreThanTwoSecondsBeforeItsAppQuitIsNotCarriedOver(t *test
 // minutes after the relaunch binds to its record, and the one back at 6
 // minutes is a new window, adopted where it is.
 func TestAWindowMoreThanFiveMinutesAfterTheRelaunchIsNotCarriedOver(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -198,7 +195,6 @@ func TestAWindowMoreThanFiveMinutesAfterTheRelaunchIsNotCarriedOver(t *testing.T
 // its record; B launches again at 4.5 minutes, and the other window, back 5.5
 // minutes after the first launch and 1 after the second, is a new window.
 func TestTheRelaunchIsTheFirstLaunchAfterTheQuit(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -236,7 +232,6 @@ func TestTheRelaunchIsTheFirstLaunchAfterTheQuit(t *testing.T) {
 // A quit and relaunch within that login is one: B quits with the new window,
 // and the relaunch's window binds to it.
 func TestAnAppsFirstLaunchInANewLoginIsNotARelaunch(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -282,7 +277,6 @@ func TestAnAppsFirstLaunchInANewLoginIsNotARelaunch(t *testing.T) {
 // relaunch: the relaunch's window, seen by the restarted agent, binds to the
 // window the app ended and is restored.
 func TestTheWindowsAnAppQuitWithOutlastAnAgentRestartBeforeTheRelaunch(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -310,7 +304,6 @@ func TestTheWindowsAnAppQuitWithOutlastAnAgentRestartBeforeTheRelaunch(t *testin
 // carried over: the launcher's quit ends no window and leaves the windows B
 // quit with.
 func TestAWindowlessLauncherBeforeTheRelaunchedWindowLeavesTheWindowsTheAppQuitWith(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -334,7 +327,6 @@ func TestAWindowlessLauncherBeforeTheRelaunchedWindowLeavesTheWindowsTheAppQuitW
 // Two windows an app quit with and two windows of its relaunch pair by size and
 // place: each fresh window binds to the record whose frame it has.
 func TestTwoWindowsAnAppQuitWithPairWithTheRelaunchsWindowsBySizeAndPlace(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
