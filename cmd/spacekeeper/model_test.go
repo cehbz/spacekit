@@ -2874,3 +2874,55 @@ func TestModelAnAppWithTwoRunningAppsOwningKeptWindowsIsReportedAndNotCompared(t
 		t.Fatalf("B's hidden target %+v, want none", r)
 	}
 }
+
+// A failed restore is reported once, when the restore ends: until a fresh
+// cause or a change to the app's hidden state, a later reconciliation of the
+// app's windows makes no decision about it, and its hidden target and dirty
+// mark stay.
+func TestModelAnAppsFailedRestoreIsReportedOnceUntilAFreshCause(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := loginRestoreOfB(t, st)
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Failed) {
+		t.Fatalf("after a restore that did not hide B: %v, want a failed restore", appKinds(bb))
+	}
+	b.Publish(current(withApps(again())))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	noAppChange(t, out, 300*time.Millisecond)
+	if r := appTargetOf(t, st, appB); !r.Hidden || !r.Dirty || r.Progress != arrangement.Attempted {
+		t.Fatalf("B's hidden target %+v, want hidden, dirty with the restore tried", r)
+	}
+}
+
+// A user's relaunch of an app whose restore failed is the user's change: the
+// new running app, compared once it has a window, is adopted in the hidden
+// state it opened in, and the app is clean.
+func TestModelAUsersRelaunchOfAnAppWhoseRestoreFailedIsTheUsers(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	b, out := loginRestoreOfB(t, st)
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
+	collectApps(t, out, 1)                      // failed
+	gone := again()                             // the user quits B
+	gone.windows = gone.windows[:1]
+	gone.all = gone.all[:1]
+	delete(gone.winSpace, 12)
+	withApps(gone)
+	b.Publish(current(gone))
+	b.Publish(event.AppLaunched{Stamp: event.Now(), RunningApp: running(appB, 22)})
+	appChanged(b, holding(gone, arrangement.AppSeen{RunningApp: running(appB, 22)}), running(appB, 22)) // and relaunches it, shown
+	back := again()
+	back.windows[1].ID, back.windows[1].OwnerPID = 13, 22
+	back.winSpace = map[uint32]uint64{11: 100, 13: 200}
+	back.all[1].ID = 13
+	b.Publish(current(withApps(back)))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 13})
+	if bb := collectApps(t, out, 1)["B"]; !isKinds(bb, arrangement.Adopt) || bb[0].Seen.Hidden || bb[0].Seen.PID != 22 {
+		t.Fatalf("B relaunched shown by the user after its failed restore: %+v, want B (pid 22) adopted shown", bb)
+	}
+	if r := appTargetOf(t, st, appB); r.Hidden || r.Dirty {
+		t.Fatalf("B's hidden target %+v, want shown and clean", r)
+	}
+}
