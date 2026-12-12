@@ -540,7 +540,6 @@ func TestBindPairingThatBeatsANewWindowByExactlyTheMarginBindsBesideASecondFresh
 // the app's relaunch: a fresh window at its frame on another space with another title,
 // which is a new window against an ordinary record, binds to it.
 func TestBindAWindowItsAppQuitWithGainsTheCarryOverRatio(t *testing.T) {
-	pending(t)
 	rec := left(1, "old title", "S2", odd)
 	if got := Bind([]Seen{fresh(900, "renamed tab", odd)}, []Stored{rec}, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: frame and recency alone fall short of the margin", got)
