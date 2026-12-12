@@ -428,3 +428,117 @@ func TestOpeningACurrentStoreAgainRecreatesNothing(t *testing.T) {
 		s.Close()
 	}
 }
+
+// quitSetup records windows 1 and 2 of one app bound in session, and returns
+// the app, the arrangement and their records.
+func quitSetup(t *testing.T, s *Store) (arrangement.App, int64, []arrangement.Recorded) {
+	t.Helper()
+	arr := arrangementWith(t, s, "D1", "S1")
+	a := arrangement.App{Bundle: "com.example", Name: "Example"}
+	return a, arr, []arrangement.Recorded{adoptNew(t, s, arr, 1, "S1", full), adoptNew(t, s, arr, 2, "S1", half)}
+}
+
+// A quit that ended no window of the app leaves the app's earlier quit.
+func TestAQuitThatEndedNoWindowOfTheAppLeavesTheEarlierQuit(t *testing.T) {
+	s := open(t)
+	a, _, rs := quitSetup(t, s)
+	if n, err := s.RecordQuit(a, session, t0, []uint32{1}); err != nil || n != 1 {
+		t.Fatalf("RecordQuit = %d, %v; want 1", n, err)
+	}
+	if n, err := s.RecordQuit(a, session, t0.Add(time.Minute), []uint32{99}); err != nil || n != 0 {
+		t.Fatalf("RecordQuit of an unbound id = %d, %v; want 0", n, err)
+	}
+	if err := s.Relaunched(a, session, t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.QuitWithRelaunchedSince(session, t0)
+	if err != nil || !reflect.DeepEqual(got, map[int64]bool{rs[0].Window: true}) {
+		t.Fatalf("QuitWithRelaunchedSince = %v, %v; want only window %d", got, err, rs[0].Window)
+	}
+}
+
+// A second launch leaves the first relaunch time.
+func TestASecondLaunchLeavesTheFirstRelaunchTime(t *testing.T) {
+	s := open(t)
+	a, _, rs := quitSetup(t, s)
+	if _, err := s.RecordQuit(a, session, t0, []uint32{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Relaunched(a, session, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Relaunched(a, session, t0.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.QuitWithRelaunchedSince(session, t0.Add(time.Minute))
+	if err != nil || len(got) != 2 || !got[rs[0].Window] || !got[rs[1].Window] {
+		t.Fatalf("since the first launch = %v, %v; want both windows", got, err)
+	}
+	if got, err := s.QuitWithRelaunchedSince(session, t0.Add(2*time.Minute)); err != nil || len(got) != 0 {
+		t.Fatalf("since after the first launch = %v, %v; want none", got, err)
+	}
+}
+
+// A launch in another login session, or before the quit, is not the relaunch.
+func TestOnlyALaterLaunchInTheQuitsSessionIsTheRelaunch(t *testing.T) {
+	s := open(t)
+	a, _, _ := quitSetup(t, s)
+	if _, err := s.RecordQuit(a, session, t0, []uint32{1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		session, at time.Time
+	}{{session.Add(time.Hour), t0.Add(time.Minute)}, {session, t0.Add(-time.Minute)}} {
+		if err := s.Relaunched(a, c.session, c.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.QuitWithRelaunchedSince(session, t0.Add(-time.Hour)); err != nil || len(got) != 0 {
+		t.Fatalf("QuitWithRelaunchedSince = %v, %v; want none", got, err)
+	}
+	if err := s.Relaunched(a, session, t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.QuitWithRelaunchedSince(session, t0.Add(-time.Hour)); err != nil || len(got) != 1 {
+		t.Fatalf("after a later launch in the session = %v, %v; want the window", got, err)
+	}
+}
+
+// Prune deletes a window the app quit with in an earlier session, and the quit
+// row that held it.
+func TestPruneDeletesAWindowAnAppQuitWithInAnEarlierSession(t *testing.T) {
+	s := open(t)
+	a, _, rs := quitSetup(t, s)
+	if _, err := s.RecordQuit(a, session, t0, []uint32{1}); err != nil {
+		t.Fatal(err)
+	}
+	later := session.Add(24 * time.Hour)
+	if _, err := s.Prune(t0.Add(48*time.Hour), later, 0); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM window WHERE id = ?`, rs[0].Window); n != 0 {
+		t.Fatalf("window %d survived the prune", rs[0].Window)
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM quit_window`); n != 0 {
+		t.Fatalf("%d quit_window row(s) survived the prune", n)
+	}
+}
+
+// DeleteAppRecords deletes the windows its app quit with.
+func TestDeleteAppRecordsDeletesTheWindowsTheAppQuitWith(t *testing.T) {
+	s := open(t)
+	a, _, rs := quitSetup(t, s)
+	if _, err := s.RecordQuit(a, session, t0, []uint32{1}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.DeleteAppRecords(a)
+	if err != nil || n != 2 {
+		t.Fatalf("DeleteAppRecords = %d, %v; want 2 windows", n, err)
+	}
+	if c := count(t, s, `SELECT COUNT(*) FROM window WHERE id = ?`, rs[0].Window); c != 0 {
+		t.Fatalf("window %d survived", rs[0].Window)
+	}
+	if c := count(t, s, `SELECT COUNT(*) FROM quit_window`); c != 0 {
+		t.Fatalf("%d quit_window row(s) survived", c)
+	}
+}

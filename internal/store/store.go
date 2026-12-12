@@ -189,6 +189,18 @@ var migrations = []string{
 	  app_id    INTEGER NOT NULL REFERENCES app(id),
 	  kind      TEXT    NOT NULL
 	)`,
+	// 14: the windows an app quit with and its relaunch (DESIGN.md, App).
+	`CREATE TABLE app_quit (
+	  app_id     INTEGER PRIMARY KEY REFERENCES app(id),
+	  session    INTEGER NOT NULL,
+	  at         INTEGER NOT NULL,
+	  relaunched INTEGER
+	);
+	CREATE TABLE quit_window (
+	  app_id    INTEGER NOT NULL REFERENCES app_quit(app_id),
+	  window_id INTEGER NOT NULL REFERENCES window(id),
+	  PRIMARY KEY (app_id, window_id)
+	)`,
 }
 
 func migrate(db *sql.DB, v int) error {
@@ -657,6 +669,82 @@ func (s *Store) RecordLogin(session time.Time, apps []arrangement.App) error {
 	return tx.Commit()
 }
 
+// RecordQuit records the windows app a quit with (DESIGN.md, App): of the
+// window-server ids that ended just before its running app terminated at at,
+// those bound in session to a window of the app. They replace the app's
+// earlier quit; ids bound to none of its windows change nothing. It returns
+// how many windows the app quit with.
+func (s *Store) RecordQuit(a arrangement.App, session, at time.Time, ended []uint32) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var app int64
+	var wins []int64
+	for _, wid := range ended {
+		var win, id int64
+		err := tx.QueryRow(`SELECT b.window_id, w.app_id FROM binding b
+			JOIN window w ON w.id = b.window_id JOIN app ON app.id = w.app_id
+			WHERE b.session = ?3 AND b.wid = ?4 AND app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`,
+			a.Bundle, a.Name, session.Unix(), wid).Scan(&win, &id)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		app, wins = id, append(wins, win)
+	}
+	if len(wins) == 0 {
+		return 0, nil
+	}
+	if _, err := tx.Exec(`DELETE FROM quit_window WHERE app_id = ?`, app); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO app_quit(app_id, session, at, relaunched) VALUES (?, ?, ?, NULL)`,
+		app, session.Unix(), at.UnixMilli()); err != nil {
+		return 0, err
+	}
+	for _, win := range wins {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO quit_window(app_id, window_id) VALUES (?, ?)`, app, win); err != nil {
+			return 0, err
+		}
+	}
+	return len(wins), tx.Commit()
+}
+
+// Relaunched records a launch of app a at at as its relaunch when it is the
+// app's first launch after its quit in the same login session (DESIGN.md,
+// App); any other launch changes nothing.
+func (s *Store) Relaunched(a arrangement.App, session, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE app_quit SET relaunched = ?3
+		WHERE relaunched IS NULL AND session = ?4 AND at <= ?3
+		  AND app_id IN (SELECT id FROM app WHERE bundle = ?1 AND (?1 <> '' OR name = ?2))`,
+		a.Bundle, a.Name, at.UnixMilli(), session.Unix())
+	return err
+}
+
+// QuitWithRelaunchedSince is the windows their apps quit with, for the apps
+// relaunched in session at or after since.
+func (s *Store) QuitWithRelaunchedSince(session, since time.Time) (map[int64]bool, error) {
+	rows, err := s.db.Query(`SELECT q.window_id FROM quit_window q JOIN app_quit a ON a.app_id = q.app_id
+		WHERE a.session = ? AND a.relaunched >= ?`, session.Unix(), since.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var win int64
+		if err := rows.Scan(&win); err != nil {
+			return nil, err
+		}
+		out[win] = true
+	}
+	return out, rows.Err()
+}
+
 // PresentWithin is how long after a login's first reconciliation a window still
 // makes its app present at the login (DESIGN.md, App).
 const PresentWithin = 5 * time.Minute
@@ -707,7 +795,7 @@ func (s *Store) AppRecords() ([]AppCount, error) {
 }
 
 // DeleteAppRecords deletes an app's window records with their dirty marks,
-// events, placements and bindings, and reports how many windows it deleted.
+// events, placements, bindings and quits, and reports how many windows it deleted.
 func (s *Store) DeleteAppRecords(a arrangement.App) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -717,6 +805,7 @@ func (s *Store) DeleteAppRecords(a arrangement.App) (int, error) {
 	wins := `SELECT w.id FROM window w JOIN app ON app.id = w.app_id
 		WHERE app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`
 	for _, q := range []string{
+		`DELETE FROM quit_window WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM dirty WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM event WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM placement WHERE window_id IN (` + wins + `)`,
@@ -1122,6 +1211,7 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 		WHERE r.first_seen < ?1 AND COALESCE(r.last, 0) < ?3 AND r.rank > ?4
 		  AND NOT EXISTS (SELECT 1 FROM binding b WHERE b.window_id = r.id AND b.session = ?2)`
 	for _, q := range []string{
+		`DELETE FROM quit_window WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM dirty WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM event WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM placement WHERE window_id IN (` + gone + `)`,
