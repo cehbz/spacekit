@@ -404,8 +404,8 @@ func AppHidden(pid int) (bool, error) {
 }
 
 // HideApp asks the app running as pid to hide; its did-hide notification
-// confirms it. An error is a request the app refused or a pid no running
-// app has.
+// confirms it. An error is a request that could not be delivered or a pid
+// no running app has.
 func HideApp(pid int) error { return setAppHidden(pid, 1) }
 
 // UnhideApp asks the app running as pid to unhide; its did-unhide
@@ -419,7 +419,7 @@ func setAppHidden(pid int, hidden C.int) error {
 	case -1:
 		return fmt.Errorf("app %d: %w", pid, ErrNoApp)
 	}
-	return fmt.Errorf("app %d refused the request", pid)
+	return fmt.Errorf("app %d: the request could not be delivered", pid)
 }
 
 // BundleIDForPID resolves a process's bundle identifier, "" if none.

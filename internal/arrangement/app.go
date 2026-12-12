@@ -53,8 +53,10 @@ type AppDecision struct {
 // changed for the user, even when it is dirty with a failed restore: the
 // target follows it and the mark clears. With no such change, a dirty app
 // off target is restored when no restore has tried it yet or on a fresh
-// cause (look.Retry), and is otherwise a failed restore: the target stays.
-// Any other app off target changed for the user.
+// cause (look.Retry); otherwise its restore failed, which is reported once,
+// at the reconciliation of the restore's end (look.AppRestoreEnded), and
+// any other reconciliation leaves the app as it is: the target and the mark
+// stay. Any other app off target changed for the user.
 func (look Look) ReconcileApps(recorded []AppRecorded) []AppDecision {
 	byApp := make(map[string]AppRecorded, len(recorded))
 	for _, r := range recorded {
@@ -77,8 +79,9 @@ func (look Look) ReconcileApps(recorded []AppRecorded) []AppDecision {
 			out = append(out, AppDecision{Kind: Adopt, Seen: s})
 		case r.Dirty && (r.Progress == Untried || look.Retry):
 			out = append(out, restore)
-		case r.Dirty:
+		case r.Dirty && look.AppRestoreEnded[s.PID]:
 			out = append(out, AppDecision{Kind: Failed, Seen: s, Want: r.Hidden})
+		case r.Dirty: // its failed restore already reported
 		default:
 			out = append(out, AppDecision{Kind: Adopt, Seen: s})
 		}
