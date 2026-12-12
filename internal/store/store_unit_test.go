@@ -457,6 +457,28 @@ func TestAQuitThatEndedNoWindowOfTheAppLeavesTheEarlierQuit(t *testing.T) {
 	}
 }
 
+// An app quits only with its own windows: another app's window whose id the
+// quit also names stays out.
+func TestAnAppQuitsOnlyWithItsOwnWindows(t *testing.T) {
+	s := open(t)
+	a, arr, rs := quitSetup(t, s)
+	other := seen(3, "S1", full)
+	other.Bundle, other.Name = "com.other", "Other"
+	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: other}}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.RecordQuit(a, session, t0, []uint32{1, 3}); err != nil || n != 1 {
+		t.Fatalf("RecordQuit = %d, %v; want 1", n, err)
+	}
+	if err := s.Relaunched(a, session, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.QuitWithRelaunchedSince(session, t0)
+	if err != nil || !reflect.DeepEqual(got, map[int64]bool{rs[0].Window: true}) {
+		t.Fatalf("QuitWithRelaunchedSince = %v, %v; want only window %d", got, err, rs[0].Window)
+	}
+}
+
 // A second launch leaves the first relaunch time.
 func TestASecondLaunchLeavesTheFirstRelaunchTime(t *testing.T) {
 	s := open(t)
