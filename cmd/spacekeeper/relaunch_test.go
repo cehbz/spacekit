@@ -180,6 +180,7 @@ func TestAWindowMoreThanFiveMinutesAfterTheRelaunchIsNotCarriedOver(t *testing.T
 	if got := boundTo(t, st, 13); got != recs[3] {
 		t.Fatalf("window 13 four minutes after the relaunch bound to record %d, want window 3's record %d", got, recs[3])
 	}
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // window 13's restore ends; reconciliations wait on it
 	clock.advance(2 * time.Minute)
 	backOnS1(b, 21, layout.LiveWindow{ID: 13, Frame: bThree}, layout.LiveWindow{ID: 12, Frame: bTwo})
 	ds, _ := reconcileOf(t, out, 12)
