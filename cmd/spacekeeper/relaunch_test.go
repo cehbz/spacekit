@@ -192,6 +192,45 @@ func TestAWindowMoreThanFiveMinutesAfterTheRelaunchIsNotCarriedOver(t *testing.T
 	}
 }
 
+// The relaunch is the app's first launch after its quit: a later launch, such
+// as Anki's real process after its launcher, does not restart the 5 minutes.
+// Of B's two windows, the one back 4 minutes after the first launch binds to
+// its record; B launches again at 4.5 minutes, and the other window, back 5.5
+// minutes after the first launch and 1 after the second, is a new window.
+func TestTheRelaunchIsTheFirstLaunchAfterTheQuit(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b, out, recs := bLogin(t, st, clock,
+		layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo}, layout.LiveWindow{ID: 3, Title: "debug", Frame: bThree})
+	quitB(b, clock, 11, 30*time.Millisecond, 2, 3)
+	clock.advance(3 * time.Second)
+	launchAt(b, clock, 21)
+	clock.advance(4 * time.Minute)
+	backOnS1(b, 21, layout.LiveWindow{ID: 13, Frame: bThree})
+	reconcileOf(t, out, 13)
+	if got := boundTo(t, st, 13); got != recs[3] {
+		t.Fatalf("window 13 four minutes after the relaunch bound to record %d, want window 3's record %d", got, recs[3])
+	}
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // window 13's restore ends; reconciliations wait on it
+	clock.advance(30 * time.Second)
+	launchAt(b, clock, 22)
+	clock.advance(time.Minute)
+	p := withB(22, 100, layout.LiveWindow{ID: 12, Title: "Charless-MacBook-Air", Frame: bTwo})
+	p.windows = append(p.windows, layout.LiveWindow{ID: 13, OwnerPID: 21, OwnerName: "B", BundleID: "b.app", Title: "Charless-MacBook-Air", Frame: bThree})
+	p.winSpace[13] = 100
+	p.all = append(p.all, layout.ListedWindow{ID: 13, OwnerName: "B", Title: "Charless-MacBook-Air"})
+	b.Publish(current(p))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	ds, _ := reconcileOf(t, out, 12)
+	if got := boundTo(t, st, 12); got == recs[2] {
+		t.Fatalf("window 12, 5.5 minutes after the first launch and 1 after the second, bound to window 2's record %d, want a new window", got)
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
+		t.Fatalf("window 12: %v, want adopted where it is", ks)
+	}
+}
+
 // An app's first launch in a new login session is not a relaunch: its
 // window, after the login's 5 minutes, is a new window, adopted where it is.
 // A quit and relaunch within that login is one: B quits with the new window,
