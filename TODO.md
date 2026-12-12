@@ -33,4 +33,3 @@ Each item carries priority/effort: priority must, nice or wish; effort epic, hig
 - [wish/chore] `reconcileMarked`'s comment says the release restores marked windows; it does so only when a cause was pending, otherwise the first tick after the hold does. A mark made during a hold is never lost either way.
 - [wish/chore] The latest-binding lookup in `Stored` (`MAX(rowid) ... WHERE window_id = ?`) has no index on `binding(window_id)`; fine at 300 windows, add the index if `Stored` shows up in a profile.
 - [wish/chore] AX-title fallback only covers the active space (AX enumerates ~current-space windows); full titles still need Screen Recording. Fine, just noting the ceiling.
-- [wish/chore] Every cgo build prints `ld: warning: ignoring duplicate libraries: '-lobjc'`; drop the duplicate from the package LDFLAGS.
