@@ -2880,7 +2880,6 @@ func TestModelAnAppWithTwoRunningAppsOwningKeptWindowsIsReportedAndNotCompared(t
 // app's windows makes no decision about it, and its hidden target and dirty
 // mark stay.
 func TestModelAnAppsFailedRestoreIsReportedOnceUntilAFreshCause(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := loginRestoreOfB(t, st)
 	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown
@@ -2900,7 +2899,6 @@ func TestModelAnAppsFailedRestoreIsReportedOnceUntilAFreshCause(t *testing.T) {
 // new running app, compared once it has a window, is adopted in the hidden
 // state it opened in, and the app is clean.
 func TestModelAUsersRelaunchOfAnAppWhoseRestoreFailedIsTheUsers(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	b, out := loginRestoreOfB(t, st)
 	b.Publish(RestoreEnded{Stamp: event.Now()}) // B still shown

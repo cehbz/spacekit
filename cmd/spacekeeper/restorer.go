@@ -466,8 +466,10 @@ func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 
 // runSteps issues each step and waits for it, recording it in rep; a
 // repeating step stops at the first wait that does not confirm everything.
-// It reports whether the sequence completed: every step ran and the last
-// left nothing unconfirmed or unswitched, a repeating step that ends by
+// Before each order but the restore's first, shutdown or a queued display
+// run cancels the restore (cancelledBeforeOrder). It reports whether the
+// sequence completed: every step ran and the last left no window or app
+// unconfirmed and no display unswitched, a repeating step that ends by
 // ordering nothing counting as complete. A sequence stopped at a required
 // step or cancelled is not complete.
 func (p *restorer) runSteps(ctx context.Context, steps []step, rep *RestoreEnded) bool {
@@ -557,9 +559,9 @@ wait:
 }
 
 // cancelledBeforeOrder reports whether shutdown or a queued display run
-// stops the restore before its next order. Queued WindowChanged and SpaceShown
-// events precede the order and cannot confirm it, so they are discarded;
-// queued Current is kept.
+// stops the restore before its next order. Queued WindowChanged, SpaceShown
+// and AppChanged events precede the order and cannot confirm it, so they are
+// discarded; queued Current is kept.
 func (p *restorer) cancelledBeforeOrder(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return true

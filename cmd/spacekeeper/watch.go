@@ -105,19 +105,23 @@ func placementText(p arrangement.Placement) string {
 }
 
 // logAppDecisions writes one line per reconciliation that decided about an
-// app's hidden state, naming the apps dirty or restored, and a failure per
-// failed restore of an app.
+// app's hidden state, naming each app dirty or restored once, and a failure
+// per failed restore of an app.
 func logAppDecisions(cause string, ds []arrangement.AppDecision) {
 	if len(ds) == 0 {
 		return
 	}
 	counts := map[arrangement.Kind]int{}
 	var touched []string
+	named := map[arrangement.App]bool{}
 	for _, d := range ds {
 		counts[d.Kind]++
 		switch d.Kind {
 		case arrangement.Dirty, arrangement.Restore:
-			touched = append(touched, d.Seen.Name)
+			if !named[d.Seen.App] {
+				named[d.Seen.App] = true
+				touched = append(touched, d.Seen.Name)
+			}
 		case arrangement.Failed:
 			failures.fail(failf("restore failed: %s %s; target %s", d.Seen.Name, hiddenWord(d.Seen.Hidden), hiddenWord(d.Want)))
 		}

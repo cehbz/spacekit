@@ -41,7 +41,11 @@ import (
 // state is its windows' running app's; an app with no window in Current, or
 // whose running app Current does not hold, is not compared. An app's system
 // causes are its first reconciliation in a login at which it is present and
-// its launch during a hold; a display change or a restore is none.
+// its launch during a hold; a display change or a restore is none. A running
+// app's launch is a change to its app's hidden state at the app's first
+// comparison after it, which waits for the app's window. An app's failed
+// restore is reported at the first comparison after the restore ends, and
+// left as it is at any other.
 type model struct {
 	b              *bus.Bus
 	sub            *bus.Subscription
@@ -54,7 +58,9 @@ type model struct {
 	pending        pendingReconcile
 	restoring      []uint32     // the windows of the RestoreWanted in flight
 	restoringApps  []int        // the running apps of the RestoreWanted in flight, by pid
+	launched       map[int]bool // running apps launched, by pid, until compared: an arrival changes the app's hidden state
 	launchedHeld   map[int]bool // running apps launched while locked, asleep or powering off, by pid, until compared
+	restoredApps   map[int]bool // running apps whose restore ended, by pid, until compared: the comparison that reports a failed restore
 	displaySettled time.Time
 	grace          time.Duration   // after displays settle, window changes are the display change's
 	lastRestore    map[uint32]bool // the windows of the restore that ended last
@@ -123,7 +129,7 @@ func (p *pendingReconcile) addApps(apps map[int]bool) {
 // newModel subscribes at once.
 func newModel(b *bus.Bus, st *store.Store, cfg config) *model {
 	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, restoreGrace: restoreGrace,
-		logins: map[int64]*loginState{}, launchedHeld: map[int]bool{},
+		logins: map[int64]*loginState{}, launched: map[int]bool{}, launchedHeld: map[int]bool{}, restoredApps: map[int]bool{},
 		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, RestoreEnded{}, Tick{},
 			AppChanged{}, event.AppLaunched{},
 			event.SessionLocked{}, event.SessionUnlocked{}, event.ScreensSlept{}, event.ScreensWoke{},
@@ -158,8 +164,10 @@ func (m *model) handle(e event.Event) {
 	case AppChanged:
 		m.reconcile("app changed", []uint32{}, map[int]bool{e.PID: true}, false, nil)
 	case event.AppLaunched:
-		// No user launches an app while the session is locked, asleep or
-		// powering off (DESIGN.md, System cause).
+		// A launch is the user's change to the app's hidden state (DESIGN.md,
+		// Dirty), except that no user launches an app while the session is
+		// locked, asleep or powering off (DESIGN.md, System cause).
+		m.launched[e.PID] = true
 		if m.hold.locked || m.hold.asleep || m.hold.poweringOff {
 			m.launchedHeld[e.PID] = true
 		}
@@ -179,6 +187,9 @@ func (m *model) handle(e event.Event) {
 		m.hold.restoring = false
 		ids, pids := m.restoring, m.restoringApps
 		m.restoring, m.restoringApps = nil, nil
+		for _, pid := range pids {
+			m.restoredApps[pid] = true
+		}
 		m.restoreEnded = time.Now()
 		m.lastRestore = make(map[uint32]bool, len(ids))
 		for _, id := range ids {
@@ -398,7 +409,8 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 		}
 	}
 	look := arrangement.Look{Arr: arr, Session: session, At: now, Cause: cause, Windows: seen, System: sys, Retry: only == nil && system,
-		Apps: m.appsOf(cause, all, seen, apps), AppChanged: apps, AppSystem: map[int]bool{}}
+		Apps: m.appsOf(cause, all, seen, apps), AppSystem: map[int]bool{}, AppChanged: map[int]bool{}, AppRestoreEnded: map[int]bool{}}
+	maps.Copy(look.AppChanged, apps)
 	appRecorded := make([]arrangement.AppRecorded, 0, len(look.Apps))
 	for _, a := range look.Apps {
 		r, err := m.st.AppTarget(a.App)
@@ -409,6 +421,12 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 		appRecorded = append(appRecorded, r)
 		if m.launchedHeld[a.PID] || login.appAtLogin(a.App, now) {
 			look.AppSystem[a.PID] = true
+		}
+		if m.launched[a.PID] {
+			look.AppChanged[a.PID] = true
+		}
+		if m.restoredApps[a.PID] {
+			look.AppRestoreEnded[a.PID] = true
 		}
 	}
 	ch := look.Reconcile(recorded)
@@ -436,7 +454,9 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 	}
 	for _, a := range look.Apps {
 		login.compared[a.App] = true
+		delete(m.launched, a.PID)
 		delete(m.launchedHeld, a.PID)
+		delete(m.restoredApps, a.PID)
 	}
 	// Every window's settled title, not only the reconciled ones': a title
 	// settled by a validation read has no event of its own to reconcile it.

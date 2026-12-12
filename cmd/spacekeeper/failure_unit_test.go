@@ -130,6 +130,18 @@ func TestRestoreFailureReachesBothLogsWithTheTitleApart(t *testing.T) {
 	}
 }
 
+func TestAppRestoreFailureReachesBothLogs(t *testing.T) {
+	file, u := captureFailures(t)
+	logAppDecisions("restore ended", []arrangement.AppDecision{{Kind: arrangement.Failed,
+		Seen: arrangement.AppSeen{RunningApp: arrangement.RunningApp{App: arrangement.App{Bundle: "jp.naver.line.mac", Name: "LINE"}, PID: 21}},
+		Want: true}})
+	line := "restore failed: LINE shown; target hidden"
+	if !strings.Contains(file.String(), line+"\n") {
+		t.Fatalf("watch.log:\n%s\nwant a line %q", file.String(), line)
+	}
+	reachedBoth(t, file, u, line)
+}
+
 // spaceListFails is a fakeReader whose space list cannot be read.
 type spaceListFails struct{ *fakeReader }
 
