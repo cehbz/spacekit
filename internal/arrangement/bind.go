@@ -92,7 +92,9 @@ const positionWithin = 40
 // the arrangement being reconciled (size, position given size, same space, or
 // the ratio for no target here, scaled by how many of the app's windows have
 // one; none when either window is fullscreen), title (unread counts removed,
-// weighted by its rarity among all, the app's stored windows) and recency.
+// weighted by its rarity among all, the app's stored windows), recency, and
+// the carry-over ratio for one of the windows its app quit with, within 5
+// minutes of its relaunch.
 func Score(f Seen, c Stored, all []Stored, p Params) float64 {
 	s := 0.0
 	switch {
@@ -130,6 +132,9 @@ func Score(f Seen, c Stored, all []Stored, p Params) float64 {
 	}
 	if n := len(p.Recency); n > 0 {
 		s += p.Recency[min(c.Missed, n-1)]
+	}
+	if c.QuitWith {
+		s += p.CarryOver
 	}
 	return s
 }
