@@ -679,6 +679,38 @@ func TestModelWindowQuietBindsAgainstRivals(t *testing.T) {
 	}
 }
 
+// A window bound in a reconciliation that runs for another window is
+// reconciled in it: off its target, it is restored there, not left for the
+// minute tick.
+func TestModelAWindowBoundInAnotherWindowsReconciliationIsRestoredInIt(t *testing.T) {
+	st := tempStore(t)
+	b1, out1 := restartModel(t, st, 7)
+	b1.Publish(current(twoWindows())) // records window 1: A | one on s1, window 2: B | two on s2
+	decisionsOf(t, out1, 2)
+	settleTitles(t, b1, st, time.Date(2026, 11, 7, 7, 0, 0, 0, time.UTC), twoWindows(), 1, 2)
+
+	b, out := restartModel(t, st, 8)
+	empty := testPicture()
+	empty.windows, empty.winSpace, empty.all = nil, map[uint32]uint64{}, nil
+	b.Publish(current(empty))
+	after := testPicture()
+	after.windows = []layout.LiveWindow{
+		{ID: 12, OwnerPID: 21, OwnerName: "B", BundleID: "b.app", Title: "two", Frame: layout.Rect{X: 300, Y: 300, W: 200, H: 200}},
+		{ID: 11, OwnerPID: 20, OwnerName: "A", Title: "one", Frame: layout.Rect{X: 0, Y: 0, W: 100, H: 100}},
+	}
+	after.winSpace = map[uint32]uint64{11: 100, 12: 100}
+	after.all = []layout.ListedWindow{{ID: 12, OwnerName: "B"}, {ID: 11, OwnerName: "A"}}
+	b.Publish(current(after))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 11})
+	ds := decisionsOf(t, out, 1)
+	for _, d := range ds {
+		if d.Seen.Binding == 12 && d.Kind == arrangement.Restore {
+			return
+		}
+	}
+	t.Fatalf("decisions %+v, want window 12 restored in window 11's reconciliation", ds)
+}
+
 // Settled displays with every window at its target reconcile nothing; the
 // display hold has ended, so a later settle is reconciled.
 func TestModelDisplaySettledWithEverythingInPlaceReconcilesNothing(t *testing.T) {

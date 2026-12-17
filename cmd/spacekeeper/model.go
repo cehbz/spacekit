@@ -371,7 +371,8 @@ func (m *model) release() {
 	m.reconcile(p.cause+" (held)", ids, p.apps, false, p.windows)
 }
 
-// reconcile compares Current's windows (only these ids when given) with Target,
+// reconcile compares Current's windows (when ids are given, only those and the
+// windows it binds) with Target,
 // and the hidden state of the apps of the windows it keeps and of the running
 // apps given (pid → its hidden state changed in Current behind this
 // reconciliation) with their hidden targets, and applies the outcome; only nil
@@ -418,19 +419,6 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 		fail(err)
 		return
 	}
-	seen := all
-	if only != nil {
-		want := make(map[uint32]bool, len(only))
-		for _, id := range only {
-			want[id] = true
-		}
-		seen = nil
-		for _, s := range all {
-			if want[s.Binding] {
-				seen = append(seen, s)
-			}
-		}
-	}
 	arr, err := m.st.Arrangement(displaySet(m.pic.spaces))
 	if err != nil {
 		fail(err)
@@ -451,6 +439,24 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 	if err != nil {
 		fail(err)
 		return
+	}
+	seen := all
+	if only != nil {
+		// A window bound here is compared here, whichever windows the
+		// reconciliation runs for (DESIGN.md, Reconcile).
+		want := maps.Clone(bound)
+		if want == nil {
+			want = make(map[uint32]bool, len(only))
+		}
+		for _, id := range only {
+			want[id] = true
+		}
+		seen = nil
+		for _, s := range all {
+			if want[s.Binding] {
+				seen = append(seen, s)
+			}
+		}
 	}
 	seen, marks := m.byKind(seen, recorded)
 	restoreRecent := time.Since(m.restoreEnded) < m.restoreGrace
