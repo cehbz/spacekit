@@ -12,6 +12,7 @@ import (
 	"github.com/cehbz/spacekit/internal/event"
 	"github.com/cehbz/spacekit/internal/layout"
 	"github.com/cehbz/spacekit/internal/skylight"
+	"github.com/cehbz/spacekit/internal/sysevents"
 )
 
 // reader is the screen's view of the window server; liveReader is the real
@@ -26,6 +27,9 @@ type reader interface {
 	axList(pid int) (map[uint32]string, error)
 	// appHidden is a running app's hidden state, read at its launch.
 	appHidden(pid int) (bool, error)
+	// watchTitles asks a running app to report its windows' title changes
+	// (event.WindowTitleChanged).
+	watchTitles(pid int) error
 }
 
 // errAXUntrusted is an Accessibility list read without the Accessibility
@@ -43,6 +47,7 @@ func (liveReader) spaceList() ([]skylight.Display, error)                 { retu
 func (liveReader) visibleFrame(uuid string) (layout.Rect, error)          { return liveVisibleFrame(uuid) }
 func (liveReader) axList(pid int) (map[uint32]string, error)              { return skylight.WindowSubroles(pid) }
 func (liveReader) appHidden(pid int) (bool, error)                        { return skylight.AppHidden(pid) }
+func (liveReader) watchTitles(pid int) error                              { return sysevents.WatchTitles(pid) }
 
 // screen keeps Current from the window server's events and the system's app
 // notifications, and publishes it by value after every change. It owns the
@@ -64,13 +69,15 @@ type screen struct {
 	lastKind                 map[uint32]windowKind        // each window's kind at its latest check
 	axLost                   bool                         // the latest Accessibility list was read without the grant
 	axFailed                 map[int]bool                 // apps whose Accessibility lists failed since they last listed, by pid
+	titleTried               map[int]bool                 // apps whose title changes the screen asked to watch, by pid
 	sendFailing, overflowing bool
 }
 
 // newScreen subscribes at once; run takes the seed read.
 func newScreen(b *bus.Bus, r reader, onMain func(func())) *screen {
 	return &screen{b: b, r: r, onMain: onMain, send: skylight.RequestWindowNotifications, axFailed: map[int]bool{},
-		sub: b.Subscribe("screen", event.WindowAttached{}, event.WindowDetached{}, event.WindowMoved{}, event.WindowResized{},
+		titleTried: map[int]bool{},
+		sub: b.Subscribe("screen", event.WindowAttached{}, event.WindowDetached{}, event.WindowMoved{}, event.WindowResized{}, event.WindowTitleChanged{},
 			event.WindowDestroyed{}, event.SpaceCreated{}, event.SpaceDestroyed{}, event.SpaceSwitched{}, event.DisplayReconfigured{},
 			event.AppLaunched{}, event.AppHidden{}, event.AppShown{}, event.AppTerminated{}, Tick{})}
 }
@@ -109,6 +116,12 @@ func (s *screen) handle(e event.Event) {
 		s.readOne(e.Window)
 	case event.WindowResized:
 		s.readOne(e.Window)
+	case event.WindowTitleChanged:
+		// An app reports its other elements' titles too; a window not yet
+		// held is read at its attach.
+		if _, held := s.pic.window(e.Window); held {
+			s.readOne(e.Window)
+		}
 	case event.WindowDetached:
 		sp, placed := s.pic.winSpace[e.Window]
 		d, fs := s.pic.fsWindow[e.Window]
@@ -171,6 +184,7 @@ func (s *screen) setApp(a arrangement.AppSeen) {
 // terminated drops a running app from Current; one Current does not hold
 // changes nothing.
 func (s *screen) terminated(a arrangement.RunningApp) {
+	delete(s.titleTried, a.PID) // its watch ends with it
 	if _, ok := s.pic.apps[a.PID]; !ok {
 		return
 	}
@@ -800,4 +814,28 @@ func (s *screen) request() {
 		log.Printf("watching %d windows; %d more are left to validation", watchedCap, n)
 	}
 	s.overflowing = n > 0
+	s.watchTitles()
+}
+
+// watchTitles asks each app with a window in Current to report its windows'
+// title changes (watchTitle).
+func (s *screen) watchTitles() {
+	for _, w := range s.pic.windows {
+		s.watchTitle(w.OwnerPID, w.OwnerName)
+	}
+}
+
+// watchTitle asks a running app, once, to report its windows' title changes.
+// A watch that fails is a failure, not tried again: the app's titles are then
+// read only with its windows' other events and the minute's full read.
+func (s *screen) watchTitle(pid int, app string) {
+	if s.titleTried[pid] {
+		return
+	}
+	s.titleTried[pid] = true
+	var err error
+	s.onMain(func() { err = s.r.watchTitles(pid) })
+	if err != nil {
+		failures.fail(failf("screen: %s (pid %d): title changes unwatched: %v", app, pid, err))
+	}
 }

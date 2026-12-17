@@ -15,6 +15,7 @@ package sysevents
 #include <stdint.h>
 int sysevents_start(void);
 int sysevents_observe_dock(void);
+int sysevents_watch_titles(int pid);
 void sysevents_run(void);
 void sysevents_stop(void);
 void sysevents_on_main(uintptr_t handle);
@@ -57,6 +58,7 @@ const (
 	kAppHidden
 	kAppShown
 	kAppTerminated
+	kWindowTitleChanged
 )
 
 var kindNames = []string{
@@ -64,7 +66,7 @@ var kindNames = []string{
 	"kSystemWillSleep", "kSystemWake", "kSpaceChanged", "kWillPowerOff", "kSessionUnlocked", "kSessionLocked",
 	"kWindowAttached", "kWindowDetached", "kSpaceCreated", "kSpaceDestroyed", "kSpaceSwitched",
 	"kWindowMoved", "kWindowResized", "kWindowDestroyed", "kOverviewShown", "kOverviewEnded",
-	"kAppHidden", "kAppShown", "kAppTerminated",
+	"kAppHidden", "kAppShown", "kAppTerminated", "kWindowTitleChanged",
 }
 
 // appTyped builds the event for an app notification's kind and the running
@@ -119,6 +121,8 @@ func typed(kind int, s event.Stamp, display, flags, window uint32, space uint64)
 		return event.WindowResized{Stamp: s, Window: window}
 	case kWindowDestroyed:
 		return event.WindowDestroyed{Stamp: s, Window: window}
+	case kWindowTitleChanged:
+		return event.WindowTitleChanged{Stamp: s, Window: window}
 	case kOverviewShown:
 		return event.OverviewShown{Stamp: s}
 	case kOverviewEnded:
@@ -206,6 +210,17 @@ func observeDockErr(n int) error {
 		return errors.New("overview notifications unavailable: no Dock AX observer")
 	case n > 0:
 		return fmt.Errorf("overview notifications: %d failed to register", n)
+	}
+	return nil
+}
+
+// WatchTitles asks a running app to report its windows' title changes
+// through Accessibility, as event.WindowTitleChanged; it ends when the app
+// terminates. Call on the main thread (OnMain); the notifications arrive
+// once Run is pumping.
+func WatchTitles(pid int) error {
+	if rc := C.sysevents_watch_titles(C.int(pid)); rc != 0 {
+		return fmt.Errorf("watching titles of pid %d: AXError %d", pid, int(rc))
 	}
 	return nil
 }

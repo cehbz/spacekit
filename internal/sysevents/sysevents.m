@@ -8,6 +8,7 @@
 
 extern void syseventsEmit(int kind, uint32_t display, uint32_t flags, uint32_t window, uint64_t space);
 extern void syseventsEmitApp(int kind, int pid, char *bundle, char *name);
+extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *outID);
 extern void syseventsMainCall(uintptr_t handle);
 
 // Must match kindNames in sysevents.go.
@@ -35,9 +36,11 @@ enum {
 	kAppHidden,
 	kAppShown,
 	kAppTerminated,
+	kWindowTitleChanged,
 };
 
 static int observeDock(void);
+static void unwatchTitles(pid_t pid);
 
 static void observe(NSNotificationName name, int kind) {
 	[[[NSWorkspace sharedWorkspace] notificationCenter]
@@ -60,6 +63,7 @@ static void observeApp(NSNotificationName name, int kind) {
 		if (kind == kAppLaunched && [a.bundleIdentifier isEqualToString:@"com.apple.dock"]) {
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ observeDock(); });
 		}
+		if (kind == kAppTerminated) unwatchTitles(a.processIdentifier);
 		const char *bundle = a.bundleIdentifier ? a.bundleIdentifier.UTF8String : "";
 		const char *name = a.localizedName ? a.localizedName.UTF8String : "";
 		syseventsEmitApp(kind, a.processIdentifier, (char *)bundle, (char *)name);
@@ -189,6 +193,46 @@ static int observeDock(void) {
 }
 
 int sysevents_observe_dock(void) { return observeDock(); }
+
+// Each running app's title observer, by pid.
+static NSMutableDictionary<NSNumber *, id> *titleObservers;
+
+// titleChanged reports a window's title change; an app reports its other
+// elements' titles too, which are left out.
+static void titleChanged(AXObserverRef o, AXUIElementRef el, CFStringRef name, void *ctx) {
+	CFTypeRef role = NULL;
+	if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) != kAXErrorSuccess) return;
+	BOOL window = role && CFEqual(role, kAXWindowRole);
+	if (role) CFRelease(role);
+	CGWindowID wid = 0;
+	if (!window || _AXUIElementGetWindow(el, &wid) != kAXErrorSuccess || wid == 0) return;
+	syseventsEmit(kWindowTitleChanged, 0, 0, wid, 0);
+}
+
+// Watches a running app's title changes: 0, or the AXError that refused it.
+int sysevents_watch_titles(int pid) {
+	if (!titleObservers) titleObservers = [NSMutableDictionary dictionary];
+	AXObserverRef o = NULL;
+	AXError err = AXObserverCreate(pid, titleChanged, &o);
+	if (err != kAXErrorSuccess) return err;
+	AXUIElementRef app = AXUIElementCreateApplication(pid);
+	err = AXObserverAddNotification(o, app, kAXTitleChangedNotification, NULL);
+	CFRelease(app);
+	if (err != kAXErrorSuccess) {
+		CFRelease(o);
+		return err;
+	}
+	CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), kCFRunLoopCommonModes);
+	titleObservers[@(pid)] = CFBridgingRelease(o);
+	return 0;
+}
+
+static void unwatchTitles(pid_t pid) {
+	id o = titleObservers[@(pid)];
+	if (!o) return;
+	CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource((__bridge AXObserverRef)o), kCFRunLoopCommonModes);
+	[titleObservers removeObjectForKey:@(pid)];
+}
 
 void sysevents_run(void) { [NSApp run]; }
 

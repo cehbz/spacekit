@@ -65,6 +65,12 @@ type (
 		Stamp
 		Window uint32
 	}
+	// WindowTitleChanged: the window's app reported through Accessibility
+	// that its title changed; the window server sends no event for it.
+	WindowTitleChanged struct {
+		Stamp
+		Window uint32
+	}
 	SpaceCreated struct {
 		Stamp
 		Space uint64
