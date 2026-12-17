@@ -41,6 +41,28 @@ type fakeReader struct {
 	// session holds as AXStandardWindow; axErr fails an app's list.
 	ax    map[int]map[uint32]string
 	axErr map[int]error
+	// titleWatches is every app, by pid, whose title changes the screen
+	// asked to watch, in order; titleErrs fails that many leading watches
+	// of an app.
+	titleWatches []int
+	titleErrs    map[int]int
+}
+
+func (f *fakeReader) watchTitles(pid int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.titleWatches = append(f.titleWatches, pid)
+	if f.titleErrs[pid] > 0 {
+		f.titleErrs[pid]--
+		return errors.New("AXError -25204")
+	}
+	return nil
+}
+
+func (f *fakeReader) watches() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.titleWatches)
 }
 
 func (f *fakeReader) setPic(p *snapshot) {
@@ -177,6 +199,67 @@ func TestScreenMoveReadsThatWindowOnly(t *testing.T) {
 	}
 	if len(r.reads) != 1 || r.reads[0] != 1 || r.fullReads != 1 {
 		t.Fatalf("reads %v, full reads %d; want one read of window 1 and the seed read", r.reads, r.fullReads)
+	}
+}
+
+// A window's title change, which its app reports through Accessibility, is
+// one of the window's events: that window is read, and Current is published
+// with its new title as read before the window's change.
+func TestScreenTitleChangeReadsThatWindowOnly(t *testing.T) {
+	r := &fakeReader{pic: testPicture(), windows: map[uint32]layout.LiveWindow{
+		1: {ID: 1, OwnerPID: 10, OwnerName: "A", Title: "renamed", Frame: layout.Rect{X: 0, Y: 0, W: 100, H: 100}},
+	}, spaces: map[uint32][]uint64{1: {100}}}
+	b, _, out := startScreen(t, r, CurrentChanged{}, WindowChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	b.Publish(event.WindowTitleChanged{Stamp: event.Now(), Window: 1})
+	pic := expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current
+	if w, ok := pic.window(1); !ok || w.Title != "renamed" {
+		t.Fatalf("Current holds window 1 as %+v (held %v), want its title renamed", w, ok)
+	}
+	if c := expectEvent(t, out, WindowChanged{}, time.Second).(WindowChanged); c.Window != 1 {
+		t.Fatalf("change = %+v, want window 1's", c)
+	}
+	if len(r.reads) != 1 || r.reads[0] != 1 {
+		t.Fatalf("reads %v, want one read of window 1", r.reads)
+	}
+}
+
+// A title change for a window Current does not hold reads nothing: an app
+// reports its other elements' titles too, and a window not yet attached is
+// read at its attach.
+func TestScreenTitleChangeOfAWindowNotInCurrentReadsNothing(t *testing.T) {
+	r := &fakeReader{pic: testPicture(), windows: map[uint32]layout.LiveWindow{
+		7: {ID: 7, OwnerPID: 10, OwnerName: "A", Title: "seven", Frame: layout.Rect{X: 0, Y: 0, W: 100, H: 100}},
+	}, spaces: map[uint32][]uint64{7: {100}}}
+	b, _, out := startScreen(t, r, CurrentChanged{}, WindowChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	b.Publish(event.WindowTitleChanged{Stamp: event.Now(), Window: 7})
+	expectNone(t, out, 200*time.Millisecond)
+	if len(r.reads) != 0 {
+		t.Fatalf("reads %v, want none", r.reads)
+	}
+}
+
+// The screen asks each app with a window in Current to watch its title
+// changes once, a watch that failed included.
+func TestScreenWatchesEachAppsTitlesOnce(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		errs int
+	}{{"watched", 0}, {"failed", 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			r := &fakeReader{pic: testPicture(), windows: map[uint32]layout.LiveWindow{
+				1: {ID: 1, OwnerPID: 10, OwnerName: "A", Title: "one", Frame: layout.Rect{X: 50, Y: 0, W: 100, H: 100}},
+			}, spaces: map[uint32][]uint64{1: {100}}, titleErrs: map[int]int{10: c.errs}}
+			b, _, out := startScreen(t, r, CurrentChanged{}, WindowChanged{})
+			expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+			b.Publish(event.WindowMoved{Stamp: event.Now(), Window: 1})
+			expectEvent(t, out, CurrentChanged{}, time.Second)
+			expectEvent(t, out, WindowChanged{}, time.Second)
+			if got := r.watches(); !slices.Equal(got, []int{10}) {
+				t.Fatalf("title watches %v, want pid 10 once", got)
+			}
+		})
 	}
 }
 
