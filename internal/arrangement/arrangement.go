@@ -59,7 +59,13 @@ type Recorded struct {
 	Placement
 	Dirty    bool
 	Progress Progress
-	Unkept   bool // the record is marked not standard: the window is neither restored nor followed
+	Left     *Placement // where its failed restore left it; nil when none failed or the place is not known
+	Unkept   bool       // the record is marked not standard: the window is neither restored nor followed
+}
+
+// leftAt reports whether p is where the window's failed restore left it.
+func (r Recorded) leftAt(p Placement) bool {
+	return r.Dirty && r.Progress == Attempted && r.Left != nil && r.Left.InPlace(p)
 }
 
 // Seen is a window as a look found it, with its running app.
@@ -124,8 +130,10 @@ type Decision struct {
 // a system cause (in look.System) is dirty and restored, unless a restore was already
 // tried, which is a failed restore: the target stays and nothing more is ordered
 // until the next cause; look.Retry is that next cause, and the window is restored
-// again. A window off target with no system cause moved for the user: the
-// target follows it. Recorded windows the look did not see are left alone.
+// again. A window with no system cause still where its failed restore left it has
+// not moved, and nothing is decided about it. Any other window off target with no
+// system cause moved for the user: the target follows it. Recorded windows the look
+// did not see are left alone.
 func (look Look) Reconcile(recorded []Recorded) Change {
 	byBinding := make(map[uint32]Recorded, len(recorded))
 	for _, r := range recorded {
@@ -145,6 +153,7 @@ func (look Look) Reconcile(recorded []Recorded) Change {
 			}
 		case r.Dirty && r.Progress == Untried:
 			out = append(out, restore(r, s))
+		case !look.System[s.Binding] && r.leftAt(s.Placement):
 		case !look.System[s.Binding]:
 			out = append(out, Decision{Kind: Adopt, Window: r.Window, Seen: s})
 		case r.Dirty && r.Progress == Attempted && !look.Retry:

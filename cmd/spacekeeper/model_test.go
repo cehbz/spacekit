@@ -355,30 +355,59 @@ func TestModelHeldUserSettleDuringRestoreDoesNotAdoptTheFailedRestore(t *testing
 }
 
 // The settle that trails a restore's own moves is the restore's while restoreGrace runs;
-// with no restore grace the same settle is the user's.
+// with no restore grace the same settle finds the window where the restore left it and
+// decides nothing.
 func TestModelTrailingSettleAfterRestoreIsTheRestores(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		pg   time.Duration
-		want arrangement.Kind
+		name     string
+		pg       time.Duration
+		reported bool // the failed restore is reported again
 	}{
-		{"inside restore grace", time.Hour, arrangement.Failed},
-		{"no restore grace", 0, arrangement.Adopt},
+		{"inside restore grace", time.Hour, true},
+		{"no restore grace", 0, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, out := startModelGraces(t, tempStore(t), 0, c.pg)
-			failedRestoreOfWindow2(t, b, out)
+			st := tempStore(t)
+			b, out := startModelGraces(t, st, 0, c.pg)
+			shrunk := failedRestoreOfWindow2(t, b, out)
 			b.Publish(RestoreEnded{Stamp: event.Now()})
 			if d := decisionsOf(t, out, 1)[0]; d.Kind != arrangement.Failed {
 				t.Fatalf("restore ended: %+v, want a failed restore", d)
 			}
 			b.Publish(WindowQuiet{Stamp: event.Now(), Window: 2})
-			d := decisionsOf(t, out, 1)[0]
-			if d.Kind != c.want || d.Seen.Binding != 2 || d.Move || d.Resize {
-				t.Fatalf("trailing settle: %+v, want %v ordering nothing", d, c.want)
+			if c.reported {
+				d := decisionsOf(t, out, 1)[0]
+				if d.Kind != arrangement.Failed || d.Seen.Binding != 2 || d.Move || d.Resize {
+					t.Fatalf("trailing settle: %+v, want a failed restore ordering nothing", d)
+				}
 			}
 			expectNone(t, out, 100*time.Millisecond) // in particular no RestoreWanted
+			window2Target(t, st, shrunk)
 		})
+	}
+}
+
+// A failed restore does not change the window's target: a later settle that finds the
+// window where the failed restore left it, such as its kind settling, is no move of the
+// user's. The target follows the window once the user moves it.
+func TestModelFailedRestoreKeepsTheTargetUntilTheUserMovesTheWindow(t *testing.T) {
+	st := tempStore(t)
+	b, out := startModelGraces(t, st, 0, 0)
+	shrunk := failedRestoreOfWindow2(t, b, out)
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // the restore did not take: Current unchanged
+	if d := decisionsOf(t, out, 1)[0]; d.Kind != arrangement.Failed {
+		t.Fatalf("restore ended: %+v, want a failed restore", d)
+	}
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 2}) // past every grace, the window unmoved
+	expectNone(t, out, 100*time.Millisecond)
+	window2Target(t, st, shrunk)
+
+	moved := twoWindows()
+	moved.windows[1].Frame = layout.Rect{X: 400, Y: 10, W: 100, H: 100}
+	b.Publish(current(moved))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 2})
+	if d := decisionsOf(t, out, 1)[0]; d.Kind != arrangement.Adopt || d.Seen.Binding != 2 || d.Seen.Frame.X != 400 {
+		t.Fatalf("after the user moved the window: %+v, want its target to follow it", d)
 	}
 }
 

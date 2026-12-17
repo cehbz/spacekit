@@ -91,6 +91,9 @@ CREATE TABLE dirty (
   arrangement_id INTEGER NOT NULL REFERENCES arrangement(id),
   progress       INTEGER NOT NULL DEFAULT 0,
   since          INTEGER NOT NULL REFERENCES change(id),
+  left_space      TEXT,    -- where a failed restore left the window; NULL until one fails
+  left_fullscreen TEXT,
+  left_x REAL, left_y REAL, left_w REAL, left_h REAL,
   PRIMARY KEY (window_id, arrangement_id)
 );
 

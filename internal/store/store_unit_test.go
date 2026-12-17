@@ -564,3 +564,56 @@ func TestDeleteAppRecordsDeletesTheWindowsTheAppQuitWith(t *testing.T) {
 		t.Fatalf("%d quit_window row(s) survived", c)
 	}
 }
+
+// Where a failed restore left the window is read back, in either form, from a
+// fresh store and from a version-14 store brought up to date.
+func TestRecordedReadsWhereAFailedRestoreLeftTheWindow(t *testing.T) {
+	upgraded := filepath.Join(t.TempDir(), "v14.db")
+	db, err := sql.Open("sqlite", "file:"+upgraded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() }) // the setup's Fatalf paths
+	db.SetMaxOpenConns(1)
+	for _, q := range append(append([]string{schemaV0}, migrations[:14]...), `PRAGMA user_version = 14`) {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+	for name, path := range map[string]string{"fresh": filepath.Join(t.TempDir(), "new.db"), "upgraded": upgraded} {
+		for form, left := range map[string]arrangement.Placement{
+			"on a space": {Space: "S1", Frame: half},
+			"fullscreen": arrangement.FullscreenOn("D1"),
+		} {
+			t.Run(name+" "+form, func(t *testing.T) {
+				s, err := Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				arr := arrangementWith(t, s, "D1 "+form, "S1")
+				r := adoptNew(t, s, arr, map[string]uint32{"on a space": 42, "fullscreen": 43}[form], "S1", full)
+				if r.Left != nil {
+					t.Fatalf("before any restore: left at %+v, want none", *r.Left)
+				}
+				at := seen(r.Binding, "S1", half)
+				at.Placement = left
+				ds := []arrangement.Decision{{Kind: arrangement.Dirty, Window: r.Window, Seen: at},
+					{Kind: arrangement.Failed, Window: r.Window, Seen: at, Want: r.Placement}}
+				if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: ds}); err != nil {
+					t.Fatal(err)
+				}
+				rs, err := s.Recorded(arr, session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, got := range rs {
+					if got.Window == r.Window && (got.Left == nil || *got.Left != left) {
+						t.Fatalf("left at %+v, want %+v", got.Left, left)
+					}
+				}
+			})
+		}
+	}
+}

@@ -201,6 +201,14 @@ var migrations = []string{
 	  window_id INTEGER NOT NULL REFERENCES window(id),
 	  PRIMARY KEY (app_id, window_id)
 	)`,
+	// 15: where a failed restore left the window (DESIGN.md, Dirty); NULL until
+	// a restore of it fails, and for one that failed before this version.
+	`ALTER TABLE dirty ADD COLUMN left_space TEXT;
+	ALTER TABLE dirty ADD COLUMN left_fullscreen TEXT;
+	ALTER TABLE dirty ADD COLUMN left_x REAL;
+	ALTER TABLE dirty ADD COLUMN left_y REAL;
+	ALTER TABLE dirty ADD COLUMN left_w REAL;
+	ALTER TABLE dirty ADD COLUMN left_h REAL`,
 }
 
 func migrate(db *sql.DB, v int) error {
@@ -278,7 +286,7 @@ func (s *Store) Spaces(arr int64) ([]layout.SavedSpace, error) {
 func (s *Store) Recorded(arr int64, session time.Time) ([]arrangement.Recorded, error) {
 	rows, err := s.db.Query(`
 		SELECT w.id, b.wid, p.space, COALESCE(sp.fullscreen, 0), COALESCE(sp.display, ''), p.x, p.y, p.w, p.h, d.progress,
-		       w.unkept_by IS NOT NULL
+		       d.left_space, d.left_fullscreen, d.left_x, d.left_y, d.left_w, d.left_h, w.unkept_by IS NOT NULL
 		FROM binding b
 		JOIN window w ON w.id = b.window_id
 		LEFT JOIN placement p ON p.window_id = w.id AND p.arrangement_id = ?1 AND p.closed_by IS NULL
@@ -298,7 +306,10 @@ func (s *Store) Recorded(arr int64, session time.Time) ([]arrangement.Recorded, 
 		var display string
 		var x, y, w, h sql.NullFloat64
 		var progress sql.NullInt64
-		if err := rows.Scan(&r.Window, &r.Binding, &space, &fullscreen, &display, &x, &y, &w, &h, &progress, &r.Unkept); err != nil {
+		var leftSpace, leftFullscreen sql.NullString
+		var lx, ly, lw, lh sql.NullFloat64
+		if err := rows.Scan(&r.Window, &r.Binding, &space, &fullscreen, &display, &x, &y, &w, &h, &progress,
+			&leftSpace, &leftFullscreen, &lx, &ly, &lw, &lh, &r.Unkept); err != nil {
 			return nil, err
 		}
 		if space.Valid {
@@ -308,6 +319,10 @@ func (s *Store) Recorded(arr int64, session time.Time) ([]arrangement.Recorded, 
 		}
 		if progress.Valid {
 			r.Dirty, r.Progress = true, arrangement.Progress(progress.Int64)
+		}
+		if leftSpace.Valid {
+			r.Left = &arrangement.Placement{Space: leftSpace.String, Fullscreen: leftFullscreen.String,
+				Frame: layout.Rect{X: lx.Float64, Y: ly.Float64, W: lw.Float64, H: lh.Float64}}
 		}
 		out = append(out, r)
 	}
@@ -420,7 +435,10 @@ func apply(tx *sql.Tx, change, arr int64, session, at time.Time, d arrangement.D
 		}
 		return event(tx, change, win, "clean")
 	case arrangement.Failed:
-		if _, err := tx.Exec(`UPDATE dirty SET progress = ? WHERE window_id = ? AND arrangement_id = ?`, int(arrangement.Attempted), win, arr); err != nil {
+		left := d.Seen.Placement
+		if _, err := tx.Exec(`UPDATE dirty SET progress = ?, left_space = ?, left_fullscreen = ?, left_x = ?, left_y = ?, left_w = ?, left_h = ?
+			WHERE window_id = ? AND arrangement_id = ?`, int(arrangement.Attempted),
+			left.Space, left.Fullscreen, left.Frame.X, left.Frame.Y, left.Frame.W, left.Frame.H, win, arr); err != nil {
 			return err
 		}
 		return event(tx, change, win, "failed")
