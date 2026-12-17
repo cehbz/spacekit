@@ -49,7 +49,7 @@ commands:
             apps back at its next reconciliation
   dirty     mark every window and its app dirty; the agent restores them back
             at its next reconciliation
-  place [-space id] W X Y WIDTH HEIGHT
+  place W X Y WIDTH HEIGHT
             move or resize window W (needs Accessibility; for on-machine tests)
   apps [-apply]
             list each app as managed or unmanaged with its logins and window
@@ -65,7 +65,6 @@ flags (after the command):
   -since T  log -events: RFC3339 lower bound
   -record   inspect W: W is a record id rather than a window-server id
   -last N   inspect W: how many decisions to show (default 20)
-  -space id place: also move the window to this space id
   -apply    apps: delete the unmanaged apps' window records
 `)
 	os.Exit(2)
@@ -83,7 +82,6 @@ func main() {
 	events := fs.Bool("events", false, "log: the raw event stream instead of changes")
 	since := fs.String("since", "", "log -events: RFC3339 lower bound")
 	byRecord := fs.Bool("record", false, "inspect: the argument is a record id")
-	spaceID := fs.Uint64("space", 0, "place: also move the window to this space id")
 	framesFor := fs.Duration("for", 20*time.Second, "frames: how long to sample")
 	framesEvery := fs.Duration("every", 200*time.Millisecond, "frames: sampling interval")
 	apply := fs.Bool("apply", false, "apps: delete the unmanaged apps' window records")
@@ -121,7 +119,7 @@ func main() {
 		sysevents.Start(func(event.Event) {})
 		errc := make(chan error, 1)
 		go func() {
-			errc <- placeCmd(fs.Args(), *spaceID)
+			errc <- placeCmd(fs.Args())
 			sysevents.Stop()
 		}()
 		sysevents.Run()

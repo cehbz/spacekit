@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -16,21 +17,46 @@ import (
 )
 
 type fakeOrders struct {
-	calls    chan string
-	moveErr  error
-	frameErr error
-	appErr   error // what hide and unhide return
+	calls     chan string // every order but unassign, which the log alone holds
+	assignErr error
+	frameErr  error
+	appErr    error // what hide and unhide return
 
 	mu         sync.Mutex
 	switchedOn []string      // the display of each switchSpace, in order
 	frames     []layout.Rect // the frame of each setFrame, in order
 	apps       []int         // the pid of each hide and unhide, in order
+	log        []string      // each assign ("assign pid space"), unassign ("unassign pid") and setFrame ("frame"), in order
 }
 
-func (f *fakeOrders) move(wids []uint32, space uint64) error { f.calls <- "move"; return f.moveErr }
+func (f *fakeOrders) assign(pid int, space uint64) error {
+	f.note(fmt.Sprintf("assign %d %d", pid, space))
+	f.calls <- "assign"
+	return f.assignErr
+}
+
+func (f *fakeOrders) unassign(pid int) error {
+	f.note(fmt.Sprintf("unassign %d", pid))
+	return nil
+}
+
+func (f *fakeOrders) note(order string) {
+	f.mu.Lock()
+	f.log = append(f.log, order)
+	f.mu.Unlock()
+}
+
+// logged is every assign, unassign and setFrame so far, in order.
+func (f *fakeOrders) logged() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.log...)
+}
+
 func (f *fakeOrders) setFrame(pid int, wid uint32, fr layout.Rect) error {
 	f.mu.Lock()
 	f.frames = append(f.frames, fr)
+	f.log = append(f.log, "frame")
 	f.mu.Unlock()
 	f.calls <- "frame"
 	return f.frameErr
@@ -92,7 +118,7 @@ func hiddenRestore() RestoreWanted {
 	d := arrangement.Decision{Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Placement: arrangement.Placement{Space: "s2", Frame: p.windows[1].Frame}},
 		Want: arrangement.Placement{Space: "s2", Frame: layout.Rect{X: 10, Y: 10, W: 200, H: 200}}, Resize: true}
-	return RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{d}}
+	return RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{d}, Single: map[int]bool{11: true}}
 }
 
 func startRestorer(t *testing.T, deadline time.Duration) (*bus.Bus, *fakeOrders, *bus.Subscription, context.CancelFunc) {
@@ -127,11 +153,11 @@ func TestRestoreStepsConfirmFromChanges(t *testing.T) {
 	defer cancel()
 	b.Publish(hiddenRestore())
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move") // stage
+	order(t, o, "assign") // stage
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 100, H: 100}))
 	order(t, o, "frame")
 	b.Publish(changed(2, 100, layout.Rect{X: 11, Y: 10, W: 200, H: 201})) // within the band
-	order(t, o, "move")                                                   // home
+	order(t, o, "assign")                                                 // home
 	b.Publish(changed(2, 200, layout.Rect{X: 11, Y: 10, W: 200, H: 201}))
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if rep.Cancelled || len(rep.Steps) != 3 {
@@ -149,9 +175,9 @@ func TestRestoreStepDeadline(t *testing.T) {
 	defer cancel()
 	b.Publish(hiddenRestore())
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	order(t, o, "frame")
-	order(t, o, "move")
+	order(t, o, "assign")
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	for _, s := range rep.Steps {
 		if s.Confirmed != 0 || len(s.Unconfirmed) != 1 || s.Unconfirmed[0] != 2 || s.Took < 30*time.Millisecond {
@@ -165,11 +191,11 @@ func TestRestoreFrameOutsideBandDoesNotConfirm(t *testing.T) {
 	defer cancel()
 	b.Publish(hiddenRestore())
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	b.Publish(changed(2, 100, layout.Rect{}))
 	order(t, o, "frame")
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 190, H: 200})) // 10 off
-	order(t, o, "move")
+	order(t, o, "assign")
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if s := rep.Steps[1]; s.Confirmed != 0 || len(s.Unconfirmed) != 1 {
 		t.Fatalf("resize step %+v, want unconfirmed", s)
@@ -181,7 +207,7 @@ func TestRestoreCancelledByDisplayRun(t *testing.T) {
 	defer cancel()
 	b.Publish(hiddenRestore())
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if !rep.Cancelled || len(rep.Steps) != 1 {
@@ -198,7 +224,7 @@ func TestRestoreCancelledByShutdown(t *testing.T) {
 	b, o, out, cancel := startRestorer(t, time.Second)
 	b.Publish(hiddenRestore())
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	cancel()
 	if rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded); !rep.Cancelled {
 		t.Fatalf("report %+v, want cancelled", rep)
@@ -214,7 +240,7 @@ func TestRestoreMoveOnlyWindowGoesHomeInOneStep(t *testing.T) {
 	req.Current.winSpace[2] = 100
 	b.Publish(req)
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	b.Publish(changed(2, 200, layout.Rect{}))
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if len(rep.Steps) != 1 || rep.Steps[0].Name != "home" || rep.Steps[0].Confirmed != 1 {
@@ -227,7 +253,7 @@ func TestRestoreQueuedDisplayRunCancelsBeforeNextOrder(t *testing.T) {
 	defer cancel()
 	b.Publish(hiddenRestore())
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 100, H: 100}))
 	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
@@ -243,7 +269,7 @@ func TestRestoreQueuedDisplayRunCancelsBeforeNextOrder(t *testing.T) {
 
 func TestRestoreDisplayRunCancelsAfterFailedOrders(t *testing.T) {
 	b := bus.New()
-	o := &fakeOrders{calls: make(chan string, 10), moveErr: errors.New("refused")}
+	o := &fakeOrders{calls: make(chan string, 10), assignErr: errors.New("refused")}
 	p := newRestorer(b, o, func(fn func()) {
 		b.Publish(DisplayBurstBegan{Stamp: event.Now()}) // queued before the step ends
 		fn()
@@ -254,7 +280,7 @@ func TestRestoreDisplayRunCancelsAfterFailedOrders(t *testing.T) {
 	go p.run(ctx)
 	b.Publish(hiddenRestore())
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if !rep.Cancelled || len(rep.Steps) != 1 {
 		t.Fatalf("report %+v, want cancelled after one step", rep)
@@ -298,14 +324,16 @@ func fsPicture(shown uint64, fs []uint64, fsWin ...uint32) *snapshot {
 // with Current p.
 func fullscreenRestore(p *snapshot, wids ...uint32) RestoreWanted {
 	var ds []arrangement.Decision
+	single := map[int]bool{}
 	for _, wid := range wids {
 		w, _ := p.window(wid)
+		single[w.OwnerPID] = true
 		ds = append(ds, arrangement.Decision{Kind: arrangement.Restore, Window: int64(wid),
 			Seen: arrangement.Seen{Binding: wid, Name: w.OwnerName, PID: w.OwnerPID, Title: w.Title,
 				Placement: arrangement.Placement{Space: p.idToKey[p.winSpace[wid]], Frame: w.Frame}},
 			Want: arrangement.FullscreenOn("D1"), Move: true})
 	}
-	return RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: ds}
+	return RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: ds, Single: single}
 }
 
 // shows publishes Current p and D1 showing its shown space, as the screen
@@ -340,7 +368,7 @@ func TestRestoreFullscreenStagesFramesSetsFullscreenAndReturnsTheDisplay(t *test
 	vis := layout.Rect{X: 0, Y: 30, W: 2560, H: 1410}
 	b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")                 // stage to the space D1 shows
+	order(t, o, "assign")               // stage to the space D1 shows
 	noOrder(t, o, 100*time.Millisecond) // the frame waits for the window to be there
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
 	order(t, o, "frame")
@@ -385,7 +413,7 @@ func TestRestoreFullscreenSkipsTheFrameWhenTheWindowAlreadyHasIt(t *testing.T) {
 	}
 	b.Publish(fullscreenRestore(p, 2))
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	b.Publish(changed(2, 100, vis))
 	order(t, o, "fullscreen")
 	shows(b, fsPicture(300, []uint64{300}, 2))
@@ -420,7 +448,7 @@ func TestRestoreFullscreenFrameConfirmsWithinTolerance(t *testing.T) {
 			defer cancel()
 			b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
 			expectEvent(t, out, RestoreStarted{}, time.Second)
-			order(t, o, "move")
+			order(t, o, "assign")
 			b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
 			order(t, o, "frame")
 			b.Publish(changed(2, 100, c.got))
@@ -446,7 +474,7 @@ func TestRestoreFullscreenFrameOrderErrorEndsTheRestore(t *testing.T) {
 	o.frameErr = errors.New("ax refused")
 	b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
 	order(t, o, "frame")
 	noOrder(t, o, 100*time.Millisecond)
@@ -464,7 +492,7 @@ func TestRestoreFullscreenUnconfirmedStageEndsTheRestore(t *testing.T) {
 	defer cancel()
 	b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	noOrder(t, o, 300*time.Millisecond)
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if stepNames(rep) != "stage" || !reflect.DeepEqual(rep.Steps[0].Unconfirmed, []uint32{2}) {
@@ -568,7 +596,7 @@ func TestRestoreTwoFullscreenWindowsOnOneDisplayOneAfterTheOther(t *testing.T) {
 		order(t, o, "left")
 		shows(b, fsPicture(at, []uint64{300}, 1))
 	}
-	order(t, o, "move") // window 2 is staged only now
+	order(t, o, "assign") // window 2 is staged only now
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
 	order(t, o, "frame")
 	b.Publish(changed(2, 100, vis))
@@ -703,7 +731,7 @@ func TestRestoreExitsFullscreenBeforeAFullscreenTargetOnAnotherDisplay(t *testin
 	p := twoDisplays(2)
 	land := layout.Rect{X: 10, Y: 10, W: 200, H: 200}
 	visD2 := layout.Rect{X: -1470, Y: 283, W: 1470, H: 923}
-	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Single: map[int]bool{11: true}, Decisions: []arrangement.Decision{{
 		Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.FullscreenOn("D2"), Move: true}}})
@@ -718,7 +746,7 @@ func TestRestoreExitsFullscreenBeforeAFullscreenTargetOnAnotherDisplay(t *testin
 	b.Publish(current(after))
 	b.Publish(changed(2, 200, land))
 	b.Publish(SpaceShown{Stamp: event.Now(), Display: "D1", Space: 200})
-	order(t, o, "move") // stage to D2's shown space 300
+	order(t, o, "assign") // stage to D2's shown space 300
 	b.Publish(changed(2, 300, land))
 	order(t, o, "frame")
 	if got, ok := o.lastFrame(); !ok || got != visD2 {
@@ -763,7 +791,7 @@ func TestRestoreExitsFullscreenForAPlacementTarget(t *testing.T) {
 	p := twoDisplays(2)
 	land := layout.Rect{X: 10, Y: 10, W: 200, H: 200}
 	want := layout.Rect{X: 300, Y: 200, W: 900, H: 700}
-	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Single: map[int]bool{11: true}, Decisions: []arrangement.Decision{{
 		Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.Placement{Space: "s2", Frame: want}, Move: true, Resize: true}}})
@@ -798,7 +826,7 @@ func TestRestoreStepsTheDisplayBackAfterAFailedExit(t *testing.T) {
 	b, o, out, cancel := startRestorer(t, 300*time.Millisecond)
 	defer cancel()
 	p := twoDisplays(2)
-	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Single: map[int]bool{11: true}, Decisions: []arrangement.Decision{{
 		Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.FullscreenOn("D2"), Move: true}}})
@@ -832,7 +860,7 @@ func TestRestoreExitDoesNotReturnToTheDestroyedFullscreenSpace(t *testing.T) {
 	p := showing(twoDisplays(2), "D1", 400)
 	land := layout.Rect{X: 10, Y: 10, W: 200, H: 200}
 	want := layout.Rect{X: 300, Y: 200, W: 900, H: 700}
-	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Decisions: []arrangement.Decision{{
+	b.Publish(RestoreWanted{Stamp: event.Now(), Arr: 1, Current: p, Spaces: p.spaces, Single: map[int]bool{11: true}, Decisions: []arrangement.Decision{{
 		Kind: arrangement.Restore, Window: 2,
 		Seen: arrangement.Seen{Binding: 2, Name: "B", PID: 11, Title: "two", Placement: arrangement.FullscreenOn("D1")},
 		Want: arrangement.Placement{Space: "s2", Frame: want}, Move: true, Resize: true}}})
@@ -876,11 +904,11 @@ func TestRestoreShowsAnAppBeforeItsWindowsStepsAndHidesAnAppAfterThem(t *testing
 	expectEvent(t, out, RestoreStarted{}, time.Second)
 	order(t, o, "unhide")
 	b.Publish(appNow(running(appA, 10), false))
-	order(t, o, "move") // stage
+	order(t, o, "assign") // stage
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 100, H: 100}))
 	order(t, o, "frame")
 	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
-	order(t, o, "move") // home
+	order(t, o, "assign") // home
 	b.Publish(changed(2, 200, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
 	order(t, o, "hide")
 	b.Publish(appNow(running(appB, 11), true))
@@ -943,7 +971,7 @@ func TestRestoreCancelledDuringItsWindowsStepsHidesNoApp(t *testing.T) {
 	req.Apps = []arrangement.AppDecision{appRestore(running(appB, 11), true)}
 	b.Publish(req)
 	expectEvent(t, out, RestoreStarted{}, time.Second)
-	order(t, o, "move")
+	order(t, o, "assign")
 	b.Publish(DisplayBurstBegan{Stamp: event.Now()})
 	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
 	if !rep.Cancelled || stepNames(rep) != "stage" {
@@ -952,5 +980,124 @@ func TestRestoreCancelledDuringItsWindowsStepsHidesNoApp(t *testing.T) {
 	noOrder(t, o, 50*time.Millisecond)
 	if pids := o.appPIDs(); len(pids) != 0 {
 		t.Fatalf("hid or showed pids %v after the cancel, want none", pids)
+	}
+}
+
+// A single-window app's window goes to its space by its app: the running app
+// is assigned to the space and, once the window is there, unassigned.
+func TestRestoreMovesASingleWindowAppByAssigningItAndThenUnassignsIt(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
+	defer cancel()
+	b.Publish(moveHome())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
+	order(t, o, "assign")
+	time.Sleep(50 * time.Millisecond)
+	if got, want := o.logged(), []string{"assign 11 200"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("before the window arrives: orders %q, want %q", got, want)
+	}
+	b.Publish(changed(2, 200, layout.Rect{}))
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
+	if stepNames(rep) != "home" || rep.Steps[0].Confirmed != 1 {
+		t.Fatalf("report %+v, want one confirmed home step", rep)
+	}
+	if got, want := o.logged(), []string{"assign 11 200", "unassign 11"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("orders %q, want %q", got, want)
+	}
+}
+
+// moveHome is window 2 on s1, at its frame, belonging on s2.
+func moveHome() RestoreWanted {
+	req := hiddenRestore()
+	req.Decisions[0].Move, req.Decisions[0].Resize = true, false
+	req.Decisions[0].Seen.Space = "s1"
+	req.Current.winSpace[2] = 100
+	return req
+}
+
+// An app is unassigned however its move ends: the window never arriving, a
+// display change, a shutdown or a refused order.
+func TestRestoreUnassignsTheAppHoweverItsMoveEnds(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		end       func(*bus.Bus, context.CancelFunc)
+		err       error
+		cancelled bool
+	}{
+		{name: "never arrives", end: func(*bus.Bus, context.CancelFunc) {}},
+		{name: "display change", end: func(b *bus.Bus, _ context.CancelFunc) { b.Publish(DisplayBurstBegan{Stamp: event.Now()}) }, cancelled: true},
+		{name: "shutdown", end: func(_ *bus.Bus, cancel context.CancelFunc) { cancel() }, cancelled: true},
+		{name: "refused", end: func(*bus.Bus, context.CancelFunc) {}, err: errors.New("refused")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, o, out, cancel := startRestorer(t, 100*time.Millisecond)
+			defer cancel()
+			o.assignErr = c.err
+			b.Publish(moveHome())
+			expectEvent(t, out, RestoreStarted{}, time.Second)
+			order(t, o, "assign")
+			c.end(b, cancel)
+			rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
+			if rep.Cancelled != c.cancelled || stepNames(rep) != "home" || !reflect.DeepEqual(rep.Steps[0].Unconfirmed, []uint32{2}) {
+				t.Fatalf("report %+v, want window 2 unconfirmed, cancelled %v", rep, c.cancelled)
+			}
+			if got, want := o.logged(), []string{"assign 11 200", "unassign 11"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("orders %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A hidden window off its frame is brought to the shown space, resized and
+// sent back, its app unassigned after each move.
+func TestRestoreResizesASingleWindowAppsHiddenWindowOnTheShownSpace(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
+	defer cancel()
+	b.Publish(hiddenRestore())
+	expectEvent(t, out, RestoreStarted{}, time.Second)
+	order(t, o, "assign")
+	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 100, H: 100}))
+	order(t, o, "frame")
+	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
+	order(t, o, "assign")
+	b.Publish(changed(2, 200, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
+	expectEvent(t, out, RestoreEnded{}, time.Second)
+	if got, want := o.logged(), []string{"assign 11 100", "unassign 11", "frame", "assign 11 200", "unassign 11"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("orders %q, want %q", got, want)
+	}
+}
+
+// An app that is not a single-window app is never assigned: its window is
+// reported unconfirmed at once.
+func TestRestoreNeverAssignsAnAppWithSeveralWindows(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, 10*time.Second)
+	defer cancel()
+	req := moveHome()
+	req.Single = nil
+	b.Publish(req)
+	expectEvent(t, out, RestoreStarted{}, time.Second)
+	rep := expectEvent(t, out, RestoreEnded{}, time.Second).(RestoreEnded)
+	if stepNames(rep) != "home" || !reflect.DeepEqual(rep.Steps[0].Unconfirmed, []uint32{2}) {
+		t.Fatalf("report %+v, want window 2 unconfirmed", rep)
+	}
+	if got := o.logged(); len(got) != 0 {
+		t.Fatalf("orders %q, want none", got)
+	}
+}
+
+// A single-window app going fullscreen is brought to the space its target
+// display shows by its app, unassigned before the window is framed.
+func TestRestoreStagesASingleWindowAppForFullscreenByAssigningIt(t *testing.T) {
+	b, o, out, cancel := startRestorer(t, time.Second)
+	defer cancel()
+	vis := layout.Rect{X: 0, Y: 30, W: 2560, H: 1410}
+	b.Publish(fullscreenRestore(fsPicture(100, nil), 2))
+	expectEvent(t, out, RestoreStarted{}, time.Second)
+	order(t, o, "assign")
+	b.Publish(changed(2, 100, layout.Rect{X: 10, Y: 10, W: 200, H: 200}))
+	order(t, o, "frame")
+	b.Publish(changed(2, 100, vis))
+	order(t, o, "fullscreen")
+	if got, want := o.logged(), []string{"assign 11 100", "unassign 11", "frame"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("orders %q, want %q", got, want)
 	}
 }
