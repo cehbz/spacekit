@@ -16,7 +16,7 @@ spacekeeper undo N              revert change N from the log, the not-standard m
 spacekeeper dirty               mark every window on screen that has a target dirty, and every app of one that has a hidden target; the agent restores each within a minute
 spacekeeper apps [-apply]       each app, managed or unmanaged, with its logins and records; -apply deletes the unmanaged apps' records
 spacekeeper frames [-for 20s] [-every 200ms]  sample each window's drawn rect against its frame; run while switching spaces
-spacekeeper place [-space id] W X Y WIDTH HEIGHT  move or resize window W (needs Accessibility; for on-machine tests)
+spacekeeper place W X Y WIDTH HEIGHT  move or resize window W (needs Accessibility; for on-machine tests)
 ```
 
 Flags go before positional arguments.
@@ -35,9 +35,11 @@ Log: `~/Library/Logs/spacekeeper/watch.log`; its failure lines (a failed reconci
 
 Config: `~/.config/spacekeeper/config.toml`, optional, read when the agent starts. `unmanaged` lists apps whose windows spacekeeper leaves alone (bundle ids, or names of apps without one), such as `["com.apple.finder", "com.1password.1password"]`; any other app is managed once it has had windows at two logins. `keep` (default 9, at least 1): a window last bound more than 90 days ago is deleted once its app has this many windows bound more recently. Any other key is an error, and the agent won't start.
 
-The read side is SkyLight introspection (`SLSCopyManagedDisplaySpaces`, `SLSCopySpacesForWindows`, `SLSGetWindowBounds`), callable from any process. The write side is `SLSBridgedMoveWindowsToManagedSpaceOperation`, the bridged operation that works with SIP enabled since macOS 26.4. It is private and may vanish in any update; spacekeeper resolves it at runtime and reports clearly when it is unavailable. Verified working on macOS 27.2.1.
+The read side is SkyLight introspection (`SLSCopyManagedDisplaySpaces`, `SLSCopySpacesForWindows`, `SLSGetWindowBounds`), callable from any process. The write side is `SLSProcessAssignToSpace`, which moves all of a running app's windows to a space with SIP enabled and opens its later windows there until the assignment is ended, so spacekeeper uses it only for an app with a single standard window and ends it as soon as the window arrives. It is private and may vanish in any update; spacekeeper resolves it at runtime and reports clearly when it is unavailable. Verified working on macOS 27.3, which refuses the per-window `SLSBridgedMoveWindowsToManagedSpaceOperation` that worked from 26.4 to 27.2.1.
 
 ## Limits
+
+A window of an app with several standard windows is not moved to another space; its restore is logged as failed.
 
 Windows on all spaces, sheets and other child windows are not placed, and Split View pairs are not restored as pairs. Nor are an app's windows that Accessibility does not report as standard, such as a browser's bookmarks-bar strips or a chat window its app does not list: they stay where their app places them. A new window is recorded once two checks on its shown space agree it is standard. A recorded window that proves not standard has its record marked, shown by `inspect -record`, and is left alone from then on. An app is unmanaged, its windows left where it opens them, until it has had windows at two logins, and always when it is on the config file's `unmanaged` list. Missing desktops are not recreated, and a restored fullscreen space is not moved back to its old position among its display's spaces.
 

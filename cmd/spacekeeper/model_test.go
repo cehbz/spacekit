@@ -2953,3 +2953,57 @@ func TestModelAUsersRelaunchOfAnAppWhoseRestoreFailedIsTheUsers(t *testing.T) {
 		t.Fatalf("B's hidden target %+v, want shown and clean", r)
 	}
 }
+
+// A restore names the running apps with a single window, counted as the
+// windows stand: an app's window known to be not standard does not count, and
+// one whose kind has not settled does.
+func TestModelARestoreNamesTheAppsWithASingleWindow(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		second *windowKind // the kind of B's other window, nil when it has none
+		single bool
+	}{
+		{"one window", nil, true},
+		{"and one not standard", kindOf(kindNotStandard), true},
+		{"and one of unknown kind", kindOf(kindUnknown), false},
+		{"and a second standard", kindOf(kindStandard), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			picture := func() *snapshot {
+				p := twoWindows()
+				if c.second != nil {
+					p.windows = append(p.windows, layout.LiveWindow{ID: 3, OwnerPID: 11, OwnerName: "B", BundleID: "b.app", Title: "three", Frame: layout.Rect{X: 700, Y: 10, W: 300, H: 300}})
+					p.winSpace[3] = 100
+					p.all = append(p.all, layout.ListedWindow{ID: 3, OwnerName: "B", Title: "three"})
+					withKind(p, *c.second, 3)
+				}
+				return p
+			}
+			b, out := startModel(t)
+			b.Publish(current(picture()))
+			expectEvent(t, out, TargetChanged{}, 2*time.Second)
+			b.Publish(DisplayBurstBegan{Stamp: event.Now()})
+			moved := picture()
+			moved.winSpace[2] = 100
+			b.Publish(current(moved))
+			b.Publish(DisplayQuiet{Stamp: event.Now()})
+			for {
+				select {
+				case e := <-out.C():
+					rw, ok := e.(RestoreWanted)
+					if !ok {
+						continue
+					}
+					if len(rw.Decisions) != 1 || rw.Decisions[0].Seen.Binding != 2 || rw.Single[11] != c.single {
+						t.Fatalf("restore of %+v naming single-window apps %v, want window 2 and B (11) %v", rw.Decisions, rw.Single, c.single)
+					}
+					return
+				case <-time.After(2 * time.Second):
+					t.Fatal("no restore wanted")
+				}
+			}
+		})
+	}
+}
+
+func kindOf(k windowKind) *windowKind { return &k }

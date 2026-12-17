@@ -17,7 +17,8 @@ import (
 // orders are the window-server calls a restore issues; liveOrders is the real
 // set, run on the main thread by the restorer.
 type orders interface {
-	move(wids []uint32, space uint64) error
+	assign(pid int, space uint64) error
+	unassign(pid int) error
 	setFrame(pid int, wid uint32, f layout.Rect) error
 	fullscreen(pid int, wid uint32) error
 	exitFullscreen(pid int, wid uint32) error
@@ -28,9 +29,8 @@ type orders interface {
 
 type liveOrders struct{}
 
-func (liveOrders) move(wids []uint32, space uint64) error {
-	return skylight.MoveWindowsToSpace(wids, space)
-}
+func (liveOrders) assign(pid int, space uint64) error { return skylight.AssignApp(pid, space) }
+func (liveOrders) unassign(pid int) error             { return skylight.UnassignApp(pid) }
 func (liveOrders) setFrame(pid int, wid uint32, f layout.Rect) error {
 	return skylight.SetWindowFrame(pid, wid, f.X, f.Y, f.W, f.H)
 }
@@ -129,6 +129,8 @@ type step struct {
 	// required: a step the next ones build on; when it is not confirmed in
 	// full, the sequence ends there and the restore reports what it has.
 	required bool
+	// end, when set, runs once the step's wait is over, however it ended.
+	end func(o orders)
 }
 
 // restorer carries out restore requests one at a time as sequential steps, each
@@ -189,21 +191,47 @@ func appStep(name string, ds []arrangement.AppDecision) step {
 	}}
 }
 
-// moves orders each group of windows to its space and expects each there.
-func moves(groups map[uint64][]uint32) func(o orders, _ *snapshot) wants {
-	return func(o orders, _ *snapshot) wants {
-		w := wants{windows: map[uint32]target{}}
-		for space, wids := range groups {
-			if err := o.move(wids, space); err != nil {
-				log.Printf("moving %d window(s) to space %d: %v", len(wids), space, err)
-				continue
+// mover is a window to move to another space, with its running app.
+type mover struct {
+	wid uint32
+	pid int
+}
+
+// moveStep moves each group of windows to its space and expects each there. A
+// single-window app is assigned to the space, which moves its window with no
+// visible switch, and unassigned when the step ends, since macOS opens an
+// assigned app's later windows on that space. Another app's window is not
+// moved: assigning its app would take the app's other windows along.
+func moveStep(name string, single map[int]bool, groups map[uint64][]mover) step {
+	var assigned []int
+	return step{name: name,
+		issue: func(o orders, _ *snapshot) wants {
+			w := wants{windows: map[uint32]target{}}
+			for space, ms := range groups {
+				for _, m := range ms {
+					if !single[m.pid] {
+						log.Printf("%s: window %d not moved to space %d: its app (pid %d) has other windows", name, m.wid, space, m.pid)
+						w.unplaced = append(w.unplaced, m.wid)
+						continue
+					}
+					assigned = append(assigned, m.pid)
+					if err := o.assign(m.pid, space); err != nil {
+						log.Printf("%s: assigning pid %d to space %d: %v", name, m.pid, space, err)
+						w.unplaced = append(w.unplaced, m.wid)
+						continue
+					}
+					w.windows[m.wid] = target{space: space}
+				}
 			}
-			for _, wid := range wids {
-				w.windows[wid] = target{space: space}
+			return w
+		},
+		end: func(o orders) {
+			for _, pid := range assigned {
+				if err := o.unassign(pid); err != nil {
+					failures.fail(failf("%s: pid %d is left assigned to a space, where its later windows will open: %v", name, pid, err))
+				}
 			}
-		}
-		return w
-	}
+		}}
 }
 
 // plan turns the decisions into steps: stage hidden-space windows to the
@@ -218,8 +246,8 @@ func plan(req RestoreWanted) (steps []step, fullscreens, exits []arrangement.Dec
 	for _, sp := range req.Spaces {
 		displayOf[sp.UUID] = sp.DisplayUUID
 	}
-	home := make(map[uint64][]uint32)
-	stage := make(map[uint64][]uint32)
+	home := make(map[uint64][]mover)
+	stage := make(map[uint64][]mover)
 	var resize []arrangement.Decision
 	for _, d := range req.Decisions {
 		if d.Seen.Fullscreen != "" {
@@ -235,9 +263,10 @@ func plan(req RestoreWanted) (steps []step, fullscreens, exits []arrangement.Dec
 			continue
 		}
 		wid := d.Seen.Binding
+		m := mover{wid, d.Seen.PID}
 		if !d.Resize {
 			if d.Move {
-				home[dest] = append(home[dest], wid)
+				home[dest] = append(home[dest], m)
 			}
 			continue
 		}
@@ -248,14 +277,14 @@ func plan(req RestoreWanted) (steps []step, fullscreens, exits []arrangement.Dec
 			continue
 		}
 		if at != shown {
-			stage[shown] = append(stage[shown], wid)
+			stage[shown] = append(stage[shown], m)
 		}
 		if dest != shown {
-			home[dest] = append(home[dest], wid)
+			home[dest] = append(home[dest], m)
 		}
 	}
 	if len(stage) > 0 {
-		steps = append(steps, step{name: "stage", issue: moves(stage)})
+		steps = append(steps, moveStep("stage", req.Single, stage))
 	}
 	if len(resize) > 0 {
 		steps = append(steps, step{name: "resize", issue: func(o orders, _ *snapshot) wants {
@@ -272,7 +301,7 @@ func plan(req RestoreWanted) (steps []step, fullscreens, exits []arrangement.Dec
 		}})
 	}
 	if len(home) > 0 {
-		steps = append(steps, step{name: "home", issue: moves(home)})
+		steps = append(steps, moveStep("home", req.Single, home))
 	}
 	return steps, fullscreens, exits
 }
@@ -290,7 +319,7 @@ func plan(req RestoreWanted) (steps []step, fullscreens, exits []arrangement.Dec
 // sequence there, with no AXFullScreen. A display showing no user space (an
 // earlier window's return failed), or one Current holds no visible frame
 // for, has nowhere to stage to: the window fails without an order.
-func fullscreenSteps(cur *snapshot, d arrangement.Decision) []step {
+func fullscreenSteps(cur *snapshot, d arrangement.Decision, single map[int]bool) []step {
 	display, wid, pid := d.Want.Fullscreen, d.Seen.Binding, d.Seen.PID
 	shown := cur.currentOf[display]
 	unplaced := func(name string) []step {
@@ -307,8 +336,9 @@ func fullscreenSteps(cur *snapshot, d arrangement.Decision) []step {
 		if !ok {
 			return unplaced("frame")
 		}
-		steps = append(steps,
-			step{name: "stage", issue: moves(map[uint64][]uint32{shown: {wid}}), required: true},
+		stage := moveStep("stage", single, map[uint64][]mover{shown: {{wid, pid}}})
+		stage.required = true
+		steps = append(steps, stage,
 			step{name: "frame", required: true, issue: func(o orders, cur *snapshot) wants {
 				if w, ok := cur.window(wid); ok && arrangement.SameFrame(w.Frame, vis) {
 					return wants{}
@@ -437,11 +467,11 @@ func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 		// that showed the window's fullscreen space has nothing to return to.
 		if p.runSteps(ctx, exitSteps(p.cur, d), &rep) {
 			if d.Want.Fullscreen != "" {
-				p.runSteps(ctx, fullscreenSteps(p.cur, d), &rep)
+				p.runSteps(ctx, fullscreenSteps(p.cur, d, req.Single), &rep)
 			} else {
 				// The window has left fullscreen: plan it as the window it now is.
 				d.Seen.Fullscreen = ""
-				placed, _, _ := plan(RestoreWanted{Arr: req.Arr, Current: p.cur, Spaces: req.Spaces, Decisions: []arrangement.Decision{d}})
+				placed, _, _ := plan(RestoreWanted{Arr: req.Arr, Current: p.cur, Spaces: req.Spaces, Decisions: []arrangement.Decision{d}, Single: req.Single})
 				p.runSteps(ctx, placed, &rep)
 			}
 		}
@@ -454,7 +484,7 @@ func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 			rep.Cancelled = true
 			break
 		}
-		p.runSteps(ctx, fullscreenSteps(p.cur, d), &rep)
+		p.runSteps(ctx, fullscreenSteps(p.cur, d, req.Single), &rep)
 	}
 	if len(hide) > 0 && !rep.Cancelled {
 		p.runSteps(ctx, []step{appStep("hide", hide)}, &rep)
@@ -487,6 +517,9 @@ func (p *restorer) runSteps(ctx context.Context, steps []step, rep *RestoreEnded
 				break
 			}
 			res := p.await(ctx, s.name, want, rep)
+			if s.end != nil {
+				p.onMain(func() { s.end(p.o) })
+			}
 			rep.Steps = append(rep.Steps, res)
 			failed := len(res.Unconfirmed)+len(res.Unswitched)+len(res.UnconfirmedApps) > 0
 			complete = !failed

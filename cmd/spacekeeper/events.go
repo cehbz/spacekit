@@ -81,7 +81,8 @@ type TargetChanged struct {
 }
 
 // RestoreWanted asks for dirty windows and apps to be restored where they
-// should be, with the Current and spaces the reconciliation ran on.
+// should be, with the Current and spaces the reconciliation ran on. Single
+// holds, by pid, the single-window apps (DESIGN.md, App).
 type RestoreWanted struct {
 	event.Stamp
 	Arr       int64
@@ -89,6 +90,7 @@ type RestoreWanted struct {
 	Spaces    []layout.SavedSpace
 	Decisions []arrangement.Decision
 	Apps      []arrangement.AppDecision
+	Single    map[int]bool
 }
 
 type RestoreStarted struct {

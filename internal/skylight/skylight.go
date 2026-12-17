@@ -42,6 +42,15 @@ static int sk_cid(void) {
 	return f ? f() : 0;
 }
 
+// sk_assign_app assigns the process to the space, or ends its assignment
+// when sid is 0. Returns the call's CGError, -1 when it is missing.
+static int sk_assign_app(int pid, unsigned long long sid) {
+	typedef CGError (*fn)(int, pid_t, uint64_t);
+	static fn f = NULL;
+	if (!f) f = (fn)sk_sym("SLSProcessAssignToSpace", "CGSProcessAssignToSpace");
+	return f ? f(sk_cid(), pid, sid) : -1;
+}
+
 static unsigned long long sk_active_space(void) {
 	static sk_active_fn f = NULL;
 	if (!f) f = (sk_active_fn)sk_sym("SLSGetActiveSpace", "CGSGetActiveSpace");
@@ -168,8 +177,6 @@ static CFDataRef sk_window_info(uint32_t wid) {
 	return d;
 }
 
-// Implemented in move.m.
-int sk_move_windows_to_space(const uint32_t *wids, int count, unsigned long long sid);
 char *sk_bundle_id_for_pid(int pid);
 // Implemented in ax.m.
 int sk_window_ax_frame(int pid, uint32_t wid, double *x, double *y, double *w, double *h);
@@ -584,24 +591,22 @@ func WindowParent(wid uint32) (uint32, error) {
 	return uint32(parent), nil
 }
 
-// MoveWindowsToSpace moves windows to a space via
-// SLSBridgedMoveWindowsToManagedSpaceOperation (SIP-enabled since Tahoe 26.4).
-// The operation is asynchronous; callers should verify afterwards.
-func MoveWindowsToSpace(wids []uint32, sid uint64) error {
-	if len(wids) == 0 {
-		return nil
-	}
-	rc := C.sk_move_windows_to_space((*C.uint32_t)(unsafe.Pointer(&wids[0])), C.int(len(wids)), C.ulonglong(sid))
-	switch rc {
+// AssignApp assigns a running app to a space: macOS moves all its windows
+// there, with no visible switch, and opens its later ones there until
+// UnassignApp. Callers verify the move by the windows' attach events.
+func AssignApp(pid int, space uint64) error { return assignApp(pid, space) }
+
+// UnassignApp ends a running app's assignment: its windows stay where they
+// are and its later ones open on the space showing.
+func UnassignApp(pid int) error { return assignApp(pid, 0) }
+
+func assignApp(pid int, space uint64) error {
+	switch rc := C.sk_assign_app(C.int(pid), C.ulonglong(space)); rc {
 	case 0:
 		return nil
-	case 1:
-		return errors.New("SLSBridgedMoveWindowsToManagedSpaceOperation class not found (API removed in this macOS?)")
-	case 2:
-		return errors.New("bridged-move operation does not respond to performWithWMBridgeDelegate (selector changed?)")
-	case 3:
-		return errors.New("bridged-move operation init failed")
+	case -1:
+		return errors.New("SLSProcessAssignToSpace unavailable (API removed in this macOS?)")
 	default:
-		return fmt.Errorf("bridged-move failed (rc=%d)", int(rc))
+		return fmt.Errorf("SLSProcessAssignToSpace: CGError %d", int(rc))
 	}
 }

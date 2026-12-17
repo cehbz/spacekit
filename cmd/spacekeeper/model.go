@@ -530,8 +530,31 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 		for _, d := range appRestores {
 			m.restoringApps = append(m.restoringApps, d.Seen.PID)
 		}
-		m.b.Publish(RestoreWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: restores, Apps: appRestores})
+		m.b.Publish(RestoreWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: restores, Apps: appRestores, Single: m.singleWindowApps(recorded)})
 	}
+}
+
+// singleWindowApps is the running apps, by pid, with a single window
+// (DESIGN.md, App): every other window Current holds for the process is known
+// to be not standard, by its settled kind or its record's mark.
+func (m *model) singleWindowApps(recorded []arrangement.Recorded) map[int]bool {
+	unkept := map[uint32]bool{}
+	for _, r := range recorded {
+		unkept[r.Binding] = r.Unkept
+	}
+	count := map[int]int{}
+	for _, w := range m.pic.windows {
+		if !unkept[w.ID] && m.pic.settledKind(w.ID) != kindNotStandard {
+			count[w.OwnerPID]++
+		}
+	}
+	single := map[int]bool{}
+	for pid, n := range count {
+		if n == 1 {
+			single[pid] = true
+		}
+	}
+	return single
 }
 
 // appsOf is the apps a reconciliation compares (DESIGN.md, Reconcile): the

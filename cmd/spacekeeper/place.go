@@ -9,12 +9,12 @@ import (
 )
 
 // placeCmd moves or resizes one window by id, for on-machine tests:
-// spacekeeper place [-space id] <wid> <x> <y> <w> <h>. Accessibility
+// spacekeeper place <wid> <x> <y> <w> <h>. Accessibility
 // frame writes need the Accessibility grant of the responsible process, so
 // run it as a launchd one-shot like inspect.
-func placeCmd(args []string, space uint64) error {
+func placeCmd(args []string) error {
 	if len(args) != 5 {
-		return fmt.Errorf("usage: place [-space id] <wid> <x> <y> <w> <h>")
+		return fmt.Errorf("usage: place <wid> <x> <y> <w> <h>")
 	}
 	n := make([]float64, 5)
 	for i, a := range args {
@@ -30,11 +30,6 @@ func placeCmd(args []string, space uint64) error {
 		var w skylight.WindowInfo
 		if w, err = skylight.WindowInfoFor(wid); err != nil {
 			return
-		}
-		if space != 0 {
-			if err = skylight.MoveWindowsToSpace([]uint32{wid}, space); err != nil {
-				return
-			}
 		}
 		err = skylight.SetWindowFrame(w.OwnerPID, wid, n[1], n[2], n[3], n[4])
 	})
