@@ -81,17 +81,57 @@ type TargetChanged struct {
 }
 
 // RestoreWanted asks for dirty windows and apps to be restored where they
-// should be, with the Current and spaces the reconciliation ran on. Single
-// holds, by pid, the single-window apps (DESIGN.md, App).
+// should be, with the Current and spaces the reconciliation ran on, and the
+// windows of each running app that a move by assignment would take along.
 type RestoreWanted struct {
 	event.Stamp
-	Arr       int64
-	Current   *snapshot
-	Spaces    []layout.SavedSpace
-	Decisions []arrangement.Decision
-	Apps      []arrangement.AppDecision
-	Single    map[int]bool
+	Arr        int64
+	Current    *snapshot
+	Spaces     []layout.SavedSpace
+	Decisions  []arrangement.Decision
+	Apps       []arrangement.AppDecision
+	AppWindows appWindows
 }
+
+// appWindows holds, by running app's pid, the space of each of its windows
+// in Current not known to be not standard, by settled kind or record mark
+// (DESIGN.md, Restore); a fullscreen window's space is its fullscreen space,
+// and a window in transit's is 0.
+type appWindows map[int]map[uint32]uint64
+
+// allOn reports whether none of running app pid's windows other than wid is
+// off space.
+func (a appWindows) allOn(pid int, wid uint32, space uint64) bool {
+	for w, sp := range a[pid] {
+		if w != wid && sp != space {
+			return false
+		}
+	}
+	return true
+}
+
+// moveBy is how window wid of running app pid, on space at in Current cur,
+// is moved to space to (DESIGN.md, Restore): by assigning its app when none
+// of the app's other windows is off to; by its frame when to is the space
+// another display shows; else held across its display's switch to to.
+func (a appWindows) moveBy(cur *snapshot, pid int, wid uint32, at, to uint64) move {
+	switch {
+	case a.allOn(pid, wid, to):
+		return byAssign
+	case cur.current[to] && cur.displayOf(at) != cur.displayOf(to):
+		return byFrame
+	}
+	return byHold
+}
+
+// move is a way a window is moved to another space.
+type move int
+
+const (
+	byAssign move = iota // its running app assigned to the space
+	byFrame              // its frame set on the space another display shows
+	byHold               // held across its display's switch to the space
+)
 
 type RestoreStarted struct {
 	event.Stamp

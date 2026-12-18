@@ -536,31 +536,30 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 		for _, d := range appRestores {
 			m.restoringApps = append(m.restoringApps, d.Seen.PID)
 		}
-		m.b.Publish(RestoreWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: restores, Apps: appRestores, Single: m.singleWindowApps(recorded)})
+		m.b.Publish(RestoreWanted{Stamp: event.Now(), Arr: arr, Current: m.pic.clone(), Spaces: saved, Decisions: restores, Apps: appRestores, AppWindows: m.appWindows(recorded)})
 	}
 }
 
-// singleWindowApps is the running apps, by pid, with a single window
-// (DESIGN.md, App): every other window Current holds for the process is known
-// to be not standard, by its settled kind or its record's mark.
-func (m *model) singleWindowApps(recorded []arrangement.Recorded) map[int]bool {
+// appWindows is the windows of each running app that a move by assignment
+// would take along (DESIGN.md, Restore): every window Current holds for the
+// process but those known to be not standard, by their settled kind or
+// their record's mark, each with its space.
+func (m *model) appWindows(recorded []arrangement.Recorded) appWindows {
 	unkept := map[uint32]bool{}
 	for _, r := range recorded {
 		unkept[r.Binding] = r.Unkept
 	}
-	count := map[int]int{}
+	out := appWindows{}
 	for _, w := range m.pic.windows {
-		if !unkept[w.ID] && m.pic.settledKind(w.ID) != kindNotStandard {
-			count[w.OwnerPID]++
+		if unkept[w.ID] || m.pic.settledKind(w.ID) == kindNotStandard {
+			continue
 		}
-	}
-	single := map[int]bool{}
-	for pid, n := range count {
-		if n == 1 {
-			single[pid] = true
+		if out[w.OwnerPID] == nil {
+			out[w.OwnerPID] = map[uint32]uint64{}
 		}
+		out[w.OwnerPID][w.ID], _ = m.pic.spaceOf(w.ID)
 	}
-	return single
+	return out
 }
 
 // appsOf is the apps a reconciliation compares (DESIGN.md, Reconcile): the

@@ -468,6 +468,32 @@ func (s *snapshot) spaceOf(wid uint32) (uint64, bool) {
 	return sp, ok
 }
 
+// displayOf is the display whose order holds space, "" when none does.
+func (s *snapshot) displayOf(space uint64) string {
+	for d, ids := range s.order {
+		if indexOf(ids, space) >= 0 {
+			return d
+		}
+	}
+	return ""
+}
+
+// desktop is the number of the Desktop shortcut that shows space: its
+// position, from 1, among the user spaces of every display in Mission
+// Control order; false when space is no user space Current holds.
+func (s *snapshot) desktop(space uint64) (int, bool) {
+	n := 0
+	for _, d := range s.displays {
+		for _, sp := range d.Spaces {
+			n++
+			if sp.ID == space {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
 // clone is a deep copy: the screen publishes Current by value.
 func (s *snapshot) clone() *snapshot {
 	c := &snapshot{

@@ -41,3 +41,21 @@ int sk_app_set_hidden(int pid, int hidden) {
 		return (hidden ? [a hide] : [a unhide]) ? 1 : 0;
 	}
 }
+
+// The pid of the app in front, 0 when none is.
+int sk_front_app(void) {
+	@autoreleasepool {
+		NSRunningApplication *a = [[NSWorkspace sharedWorkspace] frontmostApplication];
+		return a ? (int)a.processIdentifier : 0;
+	}
+}
+
+// Activates the app running as pid: 1 when AppKit took the request, 0 when
+// it refused it, -1 when no running app has the pid.
+int sk_activate_app(int pid) {
+	@autoreleasepool {
+		NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+		if (!a) return -1;
+		return [a activateWithOptions:0] ? 1 : 0;
+	}
+}
