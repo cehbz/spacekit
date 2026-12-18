@@ -1,9 +1,9 @@
 // spacekeeper keeps each window on its space and at its frame, and restores it
 // back after a reboot or a display reconfiguration has scattered it.
 //
-// Read side is SIP-safe SkyLight introspection. Write side is the
-// SIP-enabled bridged move operation (Tahoe 26.4+) and Accessibility for
-// frames. Space identity is UUID + (display UUID, index) fallback; windows
+// Read side is SIP-safe SkyLight introspection. Write side is assigning an
+// app to a space, the Dock's hold across a Desktop shortcut switch, and
+// Accessibility for frames (DESIGN.md, Restore). Space identity is UUID + (display UUID, index) fallback; windows
 // are bound to their records across sessions by weighing all the evidence
 // (DESIGN.md, Binding).
 package main

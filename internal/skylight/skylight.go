@@ -1,5 +1,5 @@
-// Package skylight wraps the private SkyLight read-side calls and the
-// SIP-enabled bridged window-move operation. All symbols are resolved at
+// Package skylight wraps the private SkyLight read-side calls, assigning an
+// app to a space, and the Dock's window hold. All symbols are resolved at
 // runtime (dlopen/objc runtime) so a removed API degrades to an error
 // instead of a crash or link failure.
 package skylight

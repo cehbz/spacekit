@@ -279,7 +279,7 @@ type framing struct {
 
 // resizeStep gives each window its frame and expects it there. A window
 // Current already holds at its frame, on its space when one is set, is not
-// framed: a window carried by a held switch may arrive before the step.
+// framed: a window moved by a held switch may arrive before the step.
 func resizeStep(name string, fs []framing) step {
 	return step{name: name, issue: func(o orders, cur *snapshot) wants {
 		w := wants{windows: map[uint32]target{}}
@@ -300,9 +300,9 @@ func resizeStep(name string, fs []framing) step {
 	}}
 }
 
-// carry is a window to be held across its display's switch to space to,
+// heldMove is a window to be held across its display's switch to space to,
 // or shown there when it is already on to, then given frame there.
-type carry struct {
+type heldMove struct {
 	wid     uint32
 	pid     int
 	to      uint64
@@ -322,7 +322,7 @@ func (s switched) note(display string, shown uint64) {
 	}
 }
 
-// steps carry the window: when its display shows to, where the shortcut
+// steps move the window: when its display shows to, where the shortcut
 // moves nothing, the display is first switched without animation to the
 // window's space (view); the window is held while the display switches to
 // to with its Desktop shortcut, confirmed by the display showing to, and
@@ -332,7 +332,7 @@ func (s switched) note(display string, shown uint64) {
 // framed there. A window on another display whose target an earlier switch
 // has shown is moved by its frame (moveBy). A space with no Desktop
 // shortcut fails the window without an order.
-func (c carry) steps(cur *snapshot, sw switched) []step {
+func (c heldMove) steps(cur *snapshot, sw switched) []step {
 	at := cur.winSpace[c.wid]
 	shown := cur.currentOf[c.display] == c.to
 	resize := resizeStep("resize", []framing{{c.wid, c.pid, c.frame, c.to}})
@@ -383,7 +383,7 @@ func (c carry) steps(cur *snapshot, sw switched) []step {
 
 // view switches the window's display to space without animation, a swipe
 // per space, noting the display as switched.
-func (c carry) view(space uint64, sw switched) step {
+func (c heldMove) view(space uint64, sw switched) step {
 	return step{name: "view", repeat: true, required: true, issue: func(o orders, cur *snapshot) wants {
 		sw.note(c.display, cur.currentOf[c.display])
 		return stepTo(c.display, space, swipe)(o, cur)
@@ -394,15 +394,15 @@ func (c carry) view(space uint64, sw switched) step {
 // as moveBy says. A window moved by assignment is staged to the space its
 // target display shows (Accessibility resizes only shown windows), resized
 // and sent home; its stage is itself moved by assignment, or by its frame
-// from another display, and a window whose stage would be held is carried
-// to its target instead, since a held window is resized there; one already
+// from another display, and a window whose stage would be held is held
+// across to its target instead, since a held window is resized there; one already
 // on its target is resized there with its display switched to it. A window on
 // the wrong space whose frame is right only goes home. A window moved by
-// its frame is framed on its target. The windows to be carried are
+// its frame is framed on its target. The windows to be moved by a hold are
 // returned apart, as are the windows wanting fullscreen: each one's steps
 // are planned from Current when its turn comes, as are the windows
 // fullscreen now, which leave fullscreen first (exits).
-func plan(req RestoreWanted) (steps []step, carries []carry, fullscreens, exits []arrangement.Decision) {
+func plan(req RestoreWanted) (steps []step, holds []heldMove, fullscreens, exits []arrangement.Decision) {
 	cur := req.Current
 	resolved := layout.ResolveSpaces(req.Spaces, cur.displays)
 	displayOf := make(map[string]string, len(req.Spaces))
@@ -430,7 +430,7 @@ func plan(req RestoreWanted) (steps []step, carries []carry, fullscreens, exits 
 		shown := cur.currentOf[display]
 		at := cur.winSpace[wid]
 		m := mover{wid, pid}
-		held := carry{wid, pid, dest, display, f}
+		held := heldMove{wid, pid, dest, display, f}
 		if !d.Resize {
 			if !d.Move {
 				continue
@@ -441,7 +441,7 @@ func plan(req RestoreWanted) (steps []step, carries []carry, fullscreens, exits 
 			case byFrame:
 				resize = append(resize, framing{wid, pid, f, dest})
 			default:
-				carries = append(carries, held)
+				holds = append(holds, held)
 			}
 			continue
 		}
@@ -454,7 +454,7 @@ func plan(req RestoreWanted) (steps []step, carries []carry, fullscreens, exits 
 			resize = append(resize, framing{wid, pid, f, dest})
 			continue
 		case byHold:
-			carries = append(carries, held)
+			holds = append(holds, held)
 			continue
 		}
 		if at == shown {
@@ -467,7 +467,7 @@ func plan(req RestoreWanted) (steps []step, carries []carry, fullscreens, exits 
 			case byFrame:
 				resize = append(resize, framing{wid, pid, f, shown})
 			default:
-				carries = append(carries, held)
+				holds = append(holds, held)
 				continue
 			}
 		}
@@ -484,7 +484,7 @@ func plan(req RestoreWanted) (steps []step, carries []carry, fullscreens, exits 
 	if len(home) > 0 {
 		steps = append(steps, moveStep("home", home))
 	}
-	return steps, carries, fullscreens, exits
+	return steps, holds, fullscreens, exits
 }
 
 // fullscreenSteps take one window fullscreen on its target display: moved
@@ -529,7 +529,7 @@ func fullscreenSteps(cur *snapshot, d arrangement.Decision, aw appWindows, sw sw
 			frame.required = true
 			steps = append(steps, frame)
 		default:
-			steps = carry{wid, pid, shown, display, vis}.steps(cur, sw)
+			steps = heldMove{wid, pid, shown, display, vis}.steps(cur, sw)
 		}
 	}
 	return append(steps,
@@ -630,7 +630,7 @@ func indexOf(ids []uint64, id uint64) int {
 // the last three.
 func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 	p.cur = req.Current
-	steps, carries, fullscreens, exits := plan(req)
+	steps, holds, fullscreens, exits := plan(req)
 	var show, hide []arrangement.AppDecision
 	for _, d := range req.Apps {
 		if d.Want {
@@ -649,7 +649,7 @@ func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 	if !rep.Cancelled {
 		p.runSteps(ctx, steps, &rep)
 	}
-	p.carry(ctx, carries, sw, &rep)
+	p.moveHeld(ctx, holds, sw, &rep)
 	for _, d := range exits {
 		if rep.Cancelled || (len(rep.Steps) > 0 && p.cancelledBeforeOrder(ctx)) {
 			rep.Cancelled = true
@@ -667,9 +667,9 @@ func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 			} else {
 				// The window has left fullscreen: plan it as the window it now is.
 				d.Seen.Fullscreen = ""
-				placed, carried, _, _ := plan(RestoreWanted{Arr: req.Arr, Current: p.cur, Spaces: req.Spaces, Decisions: []arrangement.Decision{d}, AppWindows: req.AppWindows})
+				placed, held, _, _ := plan(RestoreWanted{Arr: req.Arr, Current: p.cur, Spaces: req.Spaces, Decisions: []arrangement.Decision{d}, AppWindows: req.AppWindows})
 				p.runSteps(ctx, placed, &rep)
-				p.carry(ctx, carried, sw, &rep)
+				p.moveHeld(ctx, held, sw, &rep)
 			}
 		}
 		if user && !rep.Cancelled {
@@ -695,10 +695,10 @@ func (p *restorer) restore(ctx context.Context, req RestoreWanted) {
 	p.b.Publish(rep)
 }
 
-// carry runs each carry's steps in turn, planned from Current when its turn
+// moveHeld runs each held move's steps in turn, planned from Current when its turn
 // comes, until the restore is cancelled.
-func (p *restorer) carry(ctx context.Context, carries []carry, sw switched, rep *RestoreEnded) {
-	for _, c := range carries {
+func (p *restorer) moveHeld(ctx context.Context, holds []heldMove, sw switched, rep *RestoreEnded) {
+	for _, c := range holds {
 		if rep.Cancelled || (len(rep.Steps) > 0 && p.cancelledBeforeOrder(ctx)) {
 			rep.Cancelled = true
 			return
