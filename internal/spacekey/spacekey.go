@@ -1,7 +1,10 @@
-// Package spacekey posts the space-switch shortcut, Ctrl+Left or
-// Ctrl+Right, the way Mission Control accepts it from a process. Posting
-// needs Accessibility. The shortcut switches the display under the pointer,
-// one space along that display's order, with the native slide.
+// Package spacekey switches spaces the way Mission Control accepts from a
+// process: the space-switch shortcut, Ctrl+Left or Ctrl+Right, which
+// switches the display under the pointer one space along its order with the
+// native slide; a Desktop n shortcut, which switches the display holding
+// that desktop to it with the slide; and a synthetic Dock swipe, which
+// switches the display under the pointer one space with no animation.
+// Posting needs Accessibility.
 package spacekey
 
 /*
@@ -71,10 +74,16 @@ func Step(right bool) error {
 	return nil
 }
 
-// StepOn posts the shortcut as Step does with the pointer moved to the
-// centre of the display whose UUID is display, held there for pointerHold,
-// then moved back. Nothing is posted unless the pointer reached display.
-func StepOn(display string, right bool) (err error) {
+// StepOn posts the shortcut as Step does on the display whose UUID is
+// display (on).
+func StepOn(display string, right bool) error {
+	return on(display, func() error { return Step(right) })
+}
+
+// on runs post with the pointer moved to the centre of the display whose
+// UUID is display, holds it there for pointerHold, then moves it back.
+// Nothing is posted unless the pointer reached display.
+func on(display string, post func() error) (err error) {
 	cs := C.CString(display)
 	defer C.free(unsafe.Pointer(cs))
 	var centre C.CGPoint
@@ -97,7 +106,7 @@ func StepOn(display string, right bool) (err error) {
 			err = fmt.Errorf("moving the pointer back failed (CGError %d)", int(rc))
 		}
 	}()
-	if err := Step(right); err != nil {
+	if err := post(); err != nil {
 		return err
 	}
 	time.Sleep(pointerHold)

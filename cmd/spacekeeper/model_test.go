@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2986,26 +2987,29 @@ func TestModelAUsersRelaunchOfAnAppWhoseRestoreFailedIsTheUsers(t *testing.T) {
 	}
 }
 
-// A restore names the running apps with a single window, counted as the
-// windows stand: an app's window known to be not standard does not count, and
-// one whose kind has not settled does.
-func TestModelARestoreNamesTheAppsWithASingleWindow(t *testing.T) {
+// A restore names, for each running app, the spaces of its other windows,
+// as the windows stand: an app's window known to be not standard is left
+// out, and one whose kind has not settled is named. Window 2 of B (pid 11)
+// is restored to s2 (200).
+func TestModelARestoreNamesTheSpacesOfEachAppsOtherWindows(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		second *windowKind // the kind of B's other window, nil when it has none
-		single bool
+		on     uint64      // the other window's space
+		others []uint64
 	}{
-		{"one window", nil, true},
-		{"and one not standard", kindOf(kindNotStandard), true},
-		{"and one of unknown kind", kindOf(kindUnknown), false},
-		{"and a second standard", kindOf(kindStandard), false},
+		{"one window", nil, 0, nil},
+		{"and one not standard", kindOf(kindNotStandard), 100, nil},
+		{"and one of unknown kind", kindOf(kindUnknown), 100, []uint64{100}},
+		{"and a second standard", kindOf(kindStandard), 100, []uint64{100}},
+		{"one other window, on the target", kindOf(kindStandard), 200, []uint64{200}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			picture := func() *snapshot {
 				p := twoWindows()
 				if c.second != nil {
 					p.windows = append(p.windows, layout.LiveWindow{ID: 3, OwnerPID: 11, OwnerName: "B", BundleID: "b.app", Title: "three", Frame: layout.Rect{X: 700, Y: 10, W: 300, H: 300}})
-					p.winSpace[3] = 100
+					p.winSpace[3] = c.on
 					p.all = append(p.all, layout.ListedWindow{ID: 3, OwnerName: "B", Title: "three"})
 					withKind(p, *c.second, 3)
 				}
@@ -3026,8 +3030,8 @@ func TestModelARestoreNamesTheAppsWithASingleWindow(t *testing.T) {
 					if !ok {
 						continue
 					}
-					if len(rw.Decisions) != 1 || rw.Decisions[0].Seen.Binding != 2 || rw.Single[11] != c.single {
-						t.Fatalf("restore of %+v naming single-window apps %v, want window 2 and B (11) %v", rw.Decisions, rw.Single, c.single)
+					if got := rw.AppWindows.others(11, 2); len(rw.Decisions) != 1 || rw.Decisions[0].Seen.Binding != 2 || !slices.Equal(got, c.others) {
+						t.Fatalf("restore of %+v naming B's (11) other windows on %v, want window 2 and %v", rw.Decisions, got, c.others)
 					}
 					return
 				case <-time.After(2 * time.Second):
@@ -3039,3 +3043,16 @@ func TestModelARestoreNamesTheAppsWithASingleWindow(t *testing.T) {
 }
 
 func kindOf(k windowKind) *windowKind { return &k }
+
+// others is the spaces of the windows of running app pid other than wid,
+// in ascending order.
+func (a appWindows) others(pid int, wid uint32) []uint64 {
+	var out []uint64
+	for w, sp := range a[pid] {
+		if w != wid {
+			out = append(out, sp)
+		}
+	}
+	slices.Sort(out)
+	return out
+}

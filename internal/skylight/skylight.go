@@ -51,6 +51,36 @@ static int sk_assign_app(int pid, unsigned long long sid) {
 	return f ? f(sk_cid(), pid, sid) : -1;
 }
 
+// sk_hotkey reads symbolic hotkey id: its keycode, its modifier flags and
+// whether it is enabled. Returns 0, SLSGetSymbolicHotKeyValue's CGError, or
+// -1 when a symbol is missing.
+static int sk_hotkey(uint32_t id, uint16_t *keycode, uint32_t *flags, int *enabled) {
+	typedef CGError (*get_fn)(uint32_t, uint16_t *, uint16_t *, uint32_t *);
+	typedef bool (*on_fn)(uint32_t);
+	static get_fn get = NULL;
+	static on_fn on = NULL;
+	if (!get) get = (get_fn)sk_sym("SLSGetSymbolicHotKeyValue", "CGSGetSymbolicHotKeyValue");
+	if (!on) on = (on_fn)sk_sym("SLSIsSymbolicHotKeyEnabled", "CGSIsSymbolicHotKeyEnabled");
+	if (!get || !on) return -1;
+	uint16_t ch;
+	CGError rc = get(id, &ch, keycode, flags);
+	if (rc != kCGErrorSuccess) return (int)rc;
+	*enabled = on(id) ? 1 : 0;
+	return 0;
+}
+
+// sk_drag_window sends the Dock the drag-window message msg for wid: 1
+// holds the window as one dragged, 2 releases it (HIServices). Returns 0,
+// -1 when the symbol is missing.
+static int sk_drag_window(int msg, uint32_t wid) {
+	typedef void (*fn)(int, uint32_t);
+	static fn f = NULL;
+	if (!f) f = (fn)dlsym(RTLD_DEFAULT, "CoreDockSendDragWindowMessage");
+	if (!f) return -1;
+	f(msg, wid);
+	return 0;
+}
+
 static unsigned long long sk_active_space(void) {
 	static sk_active_fn f = NULL;
 	if (!f) f = (sk_active_fn)sk_sym("SLSGetActiveSpace", "CGSGetActiveSpace");
@@ -190,6 +220,8 @@ CFDataRef sk_window_subroles(int pid, int *axerr, int *subrole);
 CFDataRef sk_running_apps(void);
 int sk_app_hidden(int pid);
 int sk_app_set_hidden(int pid, int hidden);
+int sk_front_app(void);
+int sk_activate_app(int pid);
 */
 import "C"
 
@@ -609,4 +641,50 @@ func assignApp(pid int, space uint64) error {
 	default:
 		return fmt.Errorf("SLSProcessAssignToSpace: CGError %d", int(rc))
 	}
+}
+
+// SymbolicHotKey is symbolic hotkey id as System Settings holds it: its
+// keycode, its modifier flags as CGEventFlags, and whether it is enabled.
+// The Desktop n shortcut is id 117+n.
+func SymbolicHotKey(id int) (keycode uint16, flags uint64, enabled bool, err error) {
+	var k C.uint16_t
+	var f C.uint32_t
+	var on C.int
+	switch rc := C.sk_hotkey(C.uint32_t(id), &k, &f, &on); rc {
+	case 0:
+		return uint16(k), uint64(f), on != 0, nil
+	case -1:
+		return 0, 0, false, errors.New("SLSGetSymbolicHotKeyValue or SLSIsSymbolicHotKeyEnabled unavailable")
+	default:
+		return 0, 0, false, fmt.Errorf("SLSGetSymbolicHotKeyValue(%d): CGError %d", id, int(rc))
+	}
+}
+
+// HoldWindow has the Dock hold a window as it holds one the user drags: a
+// held window goes with its display's switch to another space, and the
+// Dock ignores trackpad and Dock swipes until ReleaseWindow.
+func HoldWindow(wid uint32) error { return dragWindow(1, wid) }
+
+// ReleaseWindow ends HoldWindow's hold.
+func ReleaseWindow(wid uint32) error { return dragWindow(2, wid) }
+
+func dragWindow(msg int, wid uint32) error {
+	if C.sk_drag_window(C.int(msg), C.uint32_t(wid)) != 0 {
+		return errors.New("CoreDockSendDragWindowMessage unavailable")
+	}
+	return nil
+}
+
+// FrontApp is the pid of the app in front, 0 when none is.
+func FrontApp() int { return int(C.sk_front_app()) }
+
+// ActivateApp brings the app running as pid to the front.
+func ActivateApp(pid int) error {
+	switch C.sk_activate_app(C.int(pid)) {
+	case 1:
+		return nil
+	case -1:
+		return fmt.Errorf("app %d: %w", pid, ErrNoApp)
+	}
+	return fmt.Errorf("app %d: AppKit refused the activation", pid)
 }
