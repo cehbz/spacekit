@@ -390,18 +390,95 @@ func (c heldMove) view(space uint64, sw switched) step {
 	}}
 }
 
-// plan turns the decisions into steps, each window moved to another space
-// as moveBy says. A window moved by assignment is staged to the space its
-// target display shows (Accessibility resizes only shown windows), resized
-// and sent home; its stage is itself moved by assignment, or by its frame
+// route is how one window reaches its target space and frame (DESIGN.md,
+// Restore): held across its display's switch, or by up to three steps, each
+// when set: staged by assigning its app to the space its target display
+// shows, framed through Accessibility, and sent home by assigning its app to
+// its target space.
+type route struct {
+	m     mover
+	held  *heldMove
+	stage uint64 // 0: not staged
+	frame *framing
+	home  uint64 // 0: not sent home
+}
+
+// route is window h.wid's route to h.to, framed there at h.frame when resize
+// is set, each move the one moveBy names. A window whose display shows no
+// space, or which is on the shown space and wants it, is framed in place. A
+// window moved by assignment that needs a frame is first staged to the
+// space its target display shows (Accessibility frames only shown windows),
+// framed and sent home; its stage is itself by assignment, or by its frame
 // from another display, and a window whose stage would be held is held
-// across to its target instead, since a held window is resized there; one already
-// on its target is resized there with its display switched to it. A window on
-// the wrong space whose frame is right only goes home. A window moved by
-// its frame is framed on its target. The windows to be moved by a hold are
-// returned apart, as are the windows wanting fullscreen: each one's steps
-// are planned from Current when its turn comes, as are the windows
-// fullscreen now, which leave fullscreen first (exits).
+// across to its target instead, since a held window is framed there.
+func (a appWindows) route(cur *snapshot, h heldMove, resize bool) route {
+	r := route{m: mover{h.wid, h.pid}}
+	at, shown := cur.winSpace[h.wid], cur.currentOf[h.display]
+	framed := func(space uint64) *framing { return &framing{h.wid, h.pid, h.frame, space} }
+	if resize && (shown == 0 || at == shown && h.to == shown) {
+		r.frame = framed(0)
+		return r
+	}
+	switch a.moveBy(cur, h.pid, h.wid, at, h.to) {
+	case byFrame:
+		r.frame = framed(h.to)
+		return r
+	case byHold:
+		r.held = &h
+		return r
+	}
+	if !resize {
+		r.home = h.to
+		return r
+	}
+	if at == shown {
+		r.frame = framed(0)
+	} else {
+		switch a.moveBy(cur, h.pid, h.wid, at, shown) {
+		case byAssign:
+			r.stage, r.frame = shown, framed(0)
+		case byFrame:
+			r.frame = framed(shown)
+		default:
+			r.held = &h
+			return r
+		}
+	}
+	if h.to != shown {
+		r.home = h.to
+	}
+	return r
+}
+
+// alone is the route's steps for its window by itself, each required, the
+// frame step named frame.
+func (r route) alone(cur *snapshot, sw switched) []step {
+	if r.held != nil {
+		return r.held.steps(cur, sw)
+	}
+	var steps []step
+	add := func(s step) {
+		s.required = true
+		steps = append(steps, s)
+	}
+	if r.stage != 0 {
+		add(moveStep("stage", map[uint64][]mover{r.stage: {r.m}}))
+	}
+	if r.frame != nil {
+		add(resizeStep("frame", []framing{*r.frame}))
+	}
+	if r.home != 0 {
+		add(moveStep("home", map[uint64][]mover{r.home: {r.m}}))
+	}
+	return steps
+}
+
+// plan turns the decisions into steps, each window by its route: the
+// windows' stages, frames and homes are each one step, in that order. The
+// windows to be moved by a hold are returned apart, as are the windows
+// wanting fullscreen: each one's steps are planned from Current when its
+// turn comes, as are the windows fullscreen now, which leave fullscreen
+// first (exits).
 func plan(req RestoreWanted) (steps []step, holds []heldMove, fullscreens, exits []arrangement.Decision) {
 	cur := req.Current
 	resolved := layout.ResolveSpaces(req.Spaces, cur.displays)
@@ -422,57 +499,23 @@ func plan(req RestoreWanted) (steps []step, holds []heldMove, fullscreens, exits
 			continue
 		}
 		dest, ok := resolved[d.Want.Space]
-		if !ok {
+		if !ok || !d.Resize && !d.Move {
 			continue
 		}
-		wid, pid, f := d.Seen.Binding, d.Seen.PID, d.Want.Frame
-		display := displayOf[d.Want.Space]
-		shown := cur.currentOf[display]
-		at := cur.winSpace[wid]
-		m := mover{wid, pid}
-		held := heldMove{wid, pid, dest, display, f}
-		if !d.Resize {
-			if !d.Move {
-				continue
-			}
-			switch req.AppWindows.moveBy(cur, pid, wid, at, dest) {
-			case byAssign:
-				home[dest] = append(home[dest], m)
-			case byFrame:
-				resize = append(resize, framing{wid, pid, f, dest})
-			default:
-				holds = append(holds, held)
-			}
+		h := heldMove{d.Seen.Binding, d.Seen.PID, dest, displayOf[d.Want.Space], d.Want.Frame}
+		r := req.AppWindows.route(cur, h, d.Resize)
+		if r.held != nil {
+			holds = append(holds, *r.held)
 			continue
 		}
-		if shown == 0 || (at == shown && dest == shown) {
-			resize = append(resize, framing{wid, pid, f, 0})
-			continue
+		if r.stage != 0 {
+			stage[r.stage] = append(stage[r.stage], r.m)
 		}
-		switch req.AppWindows.moveBy(cur, pid, wid, at, dest) {
-		case byFrame:
-			resize = append(resize, framing{wid, pid, f, dest})
-			continue
-		case byHold:
-			holds = append(holds, held)
-			continue
+		if r.frame != nil {
+			resize = append(resize, *r.frame)
 		}
-		if at == shown {
-			resize = append(resize, framing{wid, pid, f, 0})
-		} else {
-			switch req.AppWindows.moveBy(cur, pid, wid, at, shown) {
-			case byAssign:
-				stage[shown] = append(stage[shown], m)
-				resize = append(resize, framing{wid, pid, f, 0})
-			case byFrame:
-				resize = append(resize, framing{wid, pid, f, shown})
-			default:
-				holds = append(holds, held)
-				continue
-			}
-		}
-		if dest != shown {
-			home[dest] = append(home[dest], m)
+		if r.home != 0 {
+			home[r.home] = append(home[r.home], r.m)
 		}
 	}
 	if len(stage) > 0 {
@@ -489,10 +532,10 @@ func plan(req RestoreWanted) (steps []step, holds []heldMove, fullscreens, exits
 
 // fullscreenSteps take one window fullscreen on its target display: moved
 // to the space the display shows when it is elsewhere (Chrome's
-// Accessibility reaches only windows on a shown space), as moveBy says,
-// then given that display's visible frame, since AXFullScreen set before
-// the app has placed the window on the new display builds the transition on
-// the old one; AXFullScreen set and confirmed by the window's attach to a
+// Accessibility reaches only windows on a shown space) and given that
+// display's visible frame, by its route there, since AXFullScreen set
+// before the app has placed the window on the new display builds the
+// transition on the old one; AXFullScreen set and confirmed by the window's attach to a
 // fullscreen space on that display and the display's switch away from the
 // shown space, then the display stepped back to that space. A window
 // Current already reports at the visible frame is not framed. The move and
@@ -517,20 +560,7 @@ func fullscreenSteps(cur *snapshot, d arrangement.Decision, aw appWindows, sw sw
 		if !ok {
 			return unplaced("frame")
 		}
-		frame := resizeStep("frame", []framing{{wid, pid, vis, 0}})
-		frame.required = true
-		switch aw.moveBy(cur, pid, wid, at, shown) {
-		case byAssign:
-			stage := moveStep("stage", map[uint64][]mover{shown: {{wid, pid}}})
-			stage.required = true
-			steps = append(steps, stage, frame)
-		case byFrame:
-			frame = resizeStep("frame", []framing{{wid, pid, vis, shown}})
-			frame.required = true
-			steps = append(steps, frame)
-		default:
-			steps = heldMove{wid, pid, shown, display, vis}.steps(cur, sw)
-		}
+		steps = aw.route(cur, heldMove{wid, pid, shown, display, vis}, true).alone(cur, sw)
 	}
 	return append(steps,
 		step{name: "fullscreen", issue: func(o orders, _ *snapshot) wants {
