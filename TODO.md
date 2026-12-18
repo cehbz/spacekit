@@ -4,7 +4,7 @@ Each item carries priority/effort: priority must, nice or wish; effort epic, hig
 
 ## spacekeeper
 
-- [nice/med] Detect a window whose drawn rect (`SLSGetScreenRectForWindow`, what the window list reports) has come apart from its frame (`SLSGetWindowBounds`, what the agent now reads): the user sees it in the wrong place while the agent sees it in place. `spacekeeper frames` already prints the pair as `LIST != BOUNDS`; `inspect`'s `cg=` column now shows the frame, so rename the label or print both. A bridged move to another space and back re-syncs the two, where position writes do not.
+- [nice/med] Detect a window whose drawn rect (`SLSGetScreenRectForWindow`, what the window list reports) has come apart from its frame (`SLSGetWindowBounds`, what the agent now reads): the user sees it in the wrong place while the agent sees it in place. `spacekeeper frames` already prints the pair as `LIST != BOUNDS`; `inspect`'s `cg=` column now shows the frame, so rename the label or print both.
 - [nice/low] A window destroyed before its per-window notification request takes effect (the transient windows of a fullscreen transition) gets no destroy event and sits in transit until validate's two gone reads.
 - [nice/low] AX writes (`SetWindowFrame`, `SetWindowFullscreen`) run on the main thread and block up to the AX messaging timeout on a hung app, stalling every screen read; bound them with `AXUIElementSetMessagingTimeout` on the app element.
 - [nice/low] Prompt for Screen Recording when `watch` starts without it (the TCC prompt is the one visible channel) and show the grant in `inspect`. Without it window titles come only from AX, which sees the current space.
