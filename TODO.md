@@ -2,6 +2,9 @@
 
 ## spacekeeper
 
+- [3 sm, rated 2026-12-28] Check that apps no longer log an error when the agent asks about their windows in a locked session. `spacekeeper log -events -last 20000 | grep 'session '` gives the times of a lock and its unlock, and this counts the errors between them by app:
+  `/usr/bin/log show --start '<lock>' --end '<unlock>' --style compact --predicate 'messageType == error AND sender == "AppKit" AND process != "loginwindow"' | awk 'NR>1 {sub(/\[.*/, "", $4); print $4}' | sort | uniq -c`
+  An agent that asks gives about one a minute for each app with a window on a shown space. Another accessibility tool asking gives the same error. The cause is sections 24 and 43 of the monitor repo's `research/mac-root-causes.md`.
 - [3 med, rated 2026-12-23] Detect a window whose drawn rect (`SLSGetScreenRectForWindow`, what the window list reports) has come apart from its frame (`SLSGetWindowBounds`, what the agent now reads): the user sees it in the wrong place while the agent sees it in place. `spacekeeper frames` already prints the pair as `LIST != BOUNDS`; `inspect`'s `cg=` column now shows the frame, so rename the label or print both.
 - [1 sm, rated 2026-12-23] A window destroyed before its per-window notification request takes effect (the transient windows of a fullscreen transition) gets no destroy event and sits in transit until validate's two gone reads.
 - [3 sm, rated 2026-12-23] AX writes (`SetWindowFrame`, `SetWindowFullscreen`) run on the main thread and block up to the AX messaging timeout on a hung app, stalling every screen read; bound them with `AXUIElementSetMessagingTimeout` on the app element.
