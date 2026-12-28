@@ -66,7 +66,7 @@ type (
 		Window uint32
 	}
 	// WindowShown: the window is being shown, un-minimized, with its app or
-	// with its space. It is ordered in only after this.
+	// with its space. Its app may not answer about it yet.
 	WindowShown struct {
 		Stamp
 		Window uint32

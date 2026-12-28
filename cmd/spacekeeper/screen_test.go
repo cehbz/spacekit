@@ -1684,8 +1684,8 @@ func TestScreenADisplayChangesSettlingSettlesTheEventsItsBeginningCutShort(t *te
 	wantAsks(t, r, 10, before+1, "the display change settled")
 }
 
-// Un-minimizing: the window server's shown event comes before the window is
-// ordered in and its app lists it as standard again. For a window of unknown
+// Un-minimizing: the window server's shown event comes before the window's app
+// lists it as standard again. For a window of unknown
 // kind it is one of the window's events: the window is read, its change is
 // published, and it is asked about once it has settled.
 func TestScreenAnUnminimizedWindowIsAskedAboutOnceItsShownEventSettles(t *testing.T) {
@@ -1707,8 +1707,8 @@ func TestScreenAnUnminimizedWindowIsAskedAboutOnceItsShownEventSettles(t *testin
 	wantAsks(t, r, 10, 1, "its shown event settled")
 }
 
-// An app's show notification comes with its windows' shown events, before the
-// windows are ordered in: each is asked about once its shown event settles.
+// An app's show notification comes with its windows' shown events, and can
+// come before the windows are ordered in: each is asked about once its shown event settles.
 func TestScreenAnAppsWindowOrderedInAfterItsShowNotificationIsAskedAboutOnceSettled(t *testing.T) {
 	r := kindReader()
 	withApps(r.pic, 10)
