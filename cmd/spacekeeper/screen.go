@@ -70,6 +70,7 @@ type screen struct {
 	axLost                   bool                         // the latest Accessibility list was read without the grant
 	axFailed                 map[int]bool                 // apps whose Accessibility lists failed since they last listed, by pid
 	titleTried               map[int]bool                 // apps whose title changes the screen asked to watch, by pid
+	locked                   bool                         // the login session is locked
 	sendFailing, overflowing bool
 }
 
@@ -79,7 +80,8 @@ func newScreen(b *bus.Bus, r reader, onMain func(func())) *screen {
 		titleTried: map[int]bool{},
 		sub: b.Subscribe("screen", event.WindowAttached{}, event.WindowDetached{}, event.WindowMoved{}, event.WindowResized{}, event.WindowTitleChanged{},
 			event.WindowDestroyed{}, event.SpaceCreated{}, event.SpaceDestroyed{}, event.SpaceSwitched{}, event.DisplayReconfigured{},
-			event.AppLaunched{}, event.AppHidden{}, event.AppShown{}, event.AppTerminated{}, Tick{})}
+			event.AppLaunched{}, event.AppHidden{}, event.AppShown{}, event.AppTerminated{},
+			event.SessionLocked{}, event.SessionUnlocked{}, Tick{})}
 }
 
 func (s *screen) run(ctx context.Context) {
@@ -99,6 +101,14 @@ func (s *screen) run(ctx context.Context) {
 }
 
 func (s *screen) handle(e event.Event) {
+	switch e.(type) { // taken before the seed read too
+	case event.SessionLocked:
+		s.locked = true
+		return
+	case event.SessionUnlocked:
+		s.locked = false
+		return
+	}
 	if s.pic == nil { // not started: the seed read failed or was deferred
 		if _, ok := e.(Tick); ok {
 			s.seed()
@@ -390,7 +400,8 @@ func (s *screen) seed() {
 // validation's differences standing, so consecutive validations span it.
 // A window read on a space Current does not know waits for the space event.
 // A compared read is a read of the title of every window Current holds, and
-// a check of the kind of every one of them on a shown space.
+// a check of the kind of every one of them on a shown space unless the
+// session is locked.
 func (s *screen) validate(cause string) {
 	var fresh *snapshot
 	var err error
@@ -552,9 +563,13 @@ func (s *screen) readTitles(fresh *snapshot) bool {
 
 // checkKinds takes fresh, a full read, as a check of the kind of every
 // window Current holds that fresh reads on a shown space, asking each app
-// for its Accessibility list once. It returns the windows whose settled kind
-// changed.
+// for its Accessibility list once. While the session is locked it checks
+// nothing, since macOS refuses each app's list and the app logs an error. It
+// returns the windows whose settled kind changed.
 func (s *screen) checkKinds(fresh *snapshot) []uint32 {
+	if s.locked {
+		return nil
+	}
 	lists := map[int]map[uint32]string{}
 	var settled []uint32
 	for _, w := range s.pic.windows {

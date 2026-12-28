@@ -41,6 +41,8 @@ type fakeReader struct {
 	// session holds as AXStandardWindow; axErr fails an app's list.
 	ax    map[int]map[uint32]string
 	axErr map[int]error
+	// axAsked counts the Accessibility lists asked for.
+	axAsked int
 	// titleWatches is every app, by pid, whose title changes the screen
 	// asked to watch, in order; titleErrs fails that many leading watches
 	// of an app.
@@ -103,6 +105,7 @@ func (f *fakeReader) visibleFrame(uuid string) (layout.Rect, error) {
 func (f *fakeReader) axList(pid int) (map[uint32]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.axAsked++
 	if err := f.axErr[pid]; err != nil {
 		return nil, err
 	}
@@ -1159,6 +1162,36 @@ func TestScreenValidationReadDuringTheOverviewChecksNoKind(t *testing.T) {
 	wantKind(t, expectEvent(t, out, CurrentChanged{}, time.Second).(CurrentChanged).Current, kindUnknown, "a read listing it as standard and a full read during the overview")
 	r.setPic(kindPicture())
 	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "a second read listing it as standard")
+}
+
+// A full read taken while the session is locked asks no app for its windows,
+// since macOS refuses and each app logs an error: it is no check, so it
+// neither settles the kind nor breaks a run. It still validates the rest.
+func TestScreenValidationReadWhileLockedChecksNoKind(t *testing.T) {
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	readKind(t, b, r, out, listsOneStandard, nil)
+	asked := func() int {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.axAsked
+	}
+	before := asked()
+	b.Publish(event.SessionLocked{Stamp: event.Now()})
+	retitled := kindPicture()
+	retitled.windows[0].Title = "changed"
+	r.setPic(retitled)
+	c := readKind(t, b, r, out, listsOneStandard, nil)
+	wantKind(t, c, kindUnknown, "a read listing it as standard and a full read while locked")
+	if w, _ := c.window(1); w.Title != "changed" {
+		t.Errorf("window 1's title after a full read while locked: %q, want the title as read", w.Title)
+	}
+	if got := asked(); got != before {
+		t.Errorf("a full read while locked asked for %d Accessibility lists, want none", got-before)
+	}
+	b.Publish(event.SessionUnlocked{Stamp: event.Now()})
+	wantKind(t, readKind(t, b, r, out, listsOneStandard, nil), kindStandard, "a second read listing it as standard, after the unlock")
 }
 
 // Without the Accessibility grant every check is unknown: settled kinds stay
