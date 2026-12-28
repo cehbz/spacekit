@@ -31,7 +31,7 @@ func inspectWindow(arg string, record bool, last int) error {
 	if err != nil || id == 0 {
 		// Text: match the live windows' app and title and their records' title,
 		// which the agent keeps with Screen Recording while a terminal run
-		// sees titles only on the shown space.
+		// without the grant sees none.
 		s, err := readAll()
 		if err != nil {
 			return err

@@ -65,9 +65,9 @@ type (
 		Stamp
 		Window uint32
 	}
-	// WindowTitleChanged: the window's app reported through Accessibility
-	// that its title changed; the window server sends no event for it.
-	WindowTitleChanged struct {
+	// WindowShown: the window is being shown, un-minimized, with its app or
+	// with its space. It is ordered in only after this.
+	WindowShown struct {
 		Stamp
 		Window uint32
 	}
@@ -122,3 +122,11 @@ type (
 		arrangement.RunningApp
 	}
 )
+
+// AppTitleChanged: a running app reported through Accessibility that a title
+// of one of its windows or other elements changed, not which; the window
+// server sends no event for a title.
+type AppTitleChanged struct {
+	Stamp
+	PID int
+}

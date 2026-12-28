@@ -185,8 +185,8 @@ type snapshot struct {
 	// two consecutive reads of it agreed on, a read being the read after one
 	// of its events or validation's full read (the screen's readTitle).
 	settled map[uint32]string
-	// kinds maps a window to its settled kind: the latest standard or not
-	// standard two consecutive checks of it agreed on (DESIGN.md, Current).
+	// kinds maps a window to its settled kind, its app's one conclusive
+	// answer (DESIGN.md, Current).
 	kinds map[uint32]windowKind
 	// apps holds each running app with its hidden state, by pid
 	// (DESIGN.md, Current).
@@ -312,17 +312,6 @@ func readAll() (*snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Titles via Accessibility (no Screen Recording needed), one lookup per
-	// app, filled in below when the CGWindow name is empty.
-	titlesByPID := map[int]map[uint32]string{}
-	axTitle := func(pid int, wid uint32) string {
-		t, ok := titlesByPID[pid]
-		if !ok {
-			t = skylight.WindowTitlesForPID(pid)
-			titlesByPID[pid] = t
-		}
-		return t[wid]
-	}
 	for _, w := range wins {
 		s.all = append(s.all, layout.ListedWindow{ID: w.Number, OwnerName: w.OwnerName, Title: w.Name})
 		bundle := skylight.BundleIDForPID(w.OwnerPID)
@@ -355,10 +344,6 @@ func readAll() (*snapshot, error) {
 		default:
 			continue
 		}
-		title := w.Name
-		if title == "" {
-			title = axTitle(w.OwnerPID, w.Number)
-		}
 		frame := layout.Rect{X: w.Bounds.X, Y: w.Bounds.Y, W: w.Bounds.Width, H: w.Bounds.Height}
 		if x, y, bw, bh, err := skylight.WindowFrame(w.Number); err == nil {
 			frame = layout.Rect{X: x, Y: y, W: bw, H: bh}
@@ -370,7 +355,7 @@ func readAll() (*snapshot, error) {
 			OwnerPID:  w.OwnerPID,
 			BundleID:  bundle,
 			OwnerName: w.OwnerName,
-			Title:     title,
+			Title:     w.Name,
 			Frame:     frame,
 		})
 	}
@@ -571,10 +556,6 @@ func readWindow(wid uint32) (layout.LiveWindow, []uint64, error) {
 	if err != nil {
 		return layout.LiveWindow{}, nil, err
 	}
-	title := w.Name
-	if title == "" {
-		title = skylight.WindowTitlesForPID(w.OwnerPID)[wid]
-	}
 	frame := layout.Rect{X: w.Bounds.X, Y: w.Bounds.Y, W: w.Bounds.Width, H: w.Bounds.Height}
 	if x, y, bw, bh, err := skylight.WindowFrame(wid); err == nil {
 		frame = layout.Rect{X: x, Y: y, W: bw, H: bh}
@@ -582,7 +563,7 @@ func readWindow(wid uint32) (layout.LiveWindow, []uint64, error) {
 		boundsUnavailable(err)
 	}
 	return layout.LiveWindow{ID: wid, OwnerPID: w.OwnerPID, BundleID: bundle,
-		OwnerName: w.OwnerName, Title: title, Frame: frame}, ids, nil
+		OwnerName: w.OwnerName, Title: w.Name, Frame: frame}, ids, nil
 }
 
 // readUnlisted reads what the window server still answers for a window its

@@ -58,7 +58,8 @@ const (
 	kAppHidden
 	kAppShown
 	kAppTerminated
-	kWindowTitleChanged
+	kAppTitleChanged
+	kWindowShown
 )
 
 var kindNames = []string{
@@ -66,7 +67,7 @@ var kindNames = []string{
 	"kSystemWillSleep", "kSystemWake", "kSpaceChanged", "kWillPowerOff", "kSessionUnlocked", "kSessionLocked",
 	"kWindowAttached", "kWindowDetached", "kSpaceCreated", "kSpaceDestroyed", "kSpaceSwitched",
 	"kWindowMoved", "kWindowResized", "kWindowDestroyed", "kOverviewShown", "kOverviewEnded",
-	"kAppHidden", "kAppShown", "kAppTerminated", "kWindowTitleChanged",
+	"kAppHidden", "kAppShown", "kAppTerminated", "kAppTitleChanged", "kWindowShown",
 }
 
 // appTyped builds the event for an app notification's kind and the running
@@ -81,6 +82,8 @@ func appTyped(kind int, s event.Stamp, a arrangement.RunningApp) event.Event {
 		return event.AppShown{Stamp: s, RunningApp: a}
 	case kAppTerminated:
 		return event.AppTerminated{Stamp: s, RunningApp: a}
+	case kAppTitleChanged:
+		return event.AppTitleChanged{Stamp: s, PID: a.PID}
 	}
 	return nil
 }
@@ -121,8 +124,8 @@ func typed(kind int, s event.Stamp, display, flags, window uint32, space uint64)
 		return event.WindowResized{Stamp: s, Window: window}
 	case kWindowDestroyed:
 		return event.WindowDestroyed{Stamp: s, Window: window}
-	case kWindowTitleChanged:
-		return event.WindowTitleChanged{Stamp: s, Window: window}
+	case kWindowShown:
+		return event.WindowShown{Stamp: s, Window: window}
 	case kOverviewShown:
 		return event.OverviewShown{Stamp: s}
 	case kOverviewEnded:
@@ -215,7 +218,7 @@ func observeDockErr(n int) error {
 }
 
 // WatchTitles asks a running app to report its windows' title changes
-// through Accessibility, as event.WindowTitleChanged; it ends when the app
+// through Accessibility, as event.AppTitleChanged; it ends when the app
 // terminates. Call on the main thread (OnMain); the notifications arrive
 // once Run is pumping.
 func WatchTitles(pid int) error {

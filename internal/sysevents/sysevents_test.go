@@ -51,6 +51,7 @@ func TestTypedPayloads(t *testing.T) {
 		{kSpaceSwitched, event.SpaceSwitched{Stamp: s}},
 		{kWindowAttached, event.WindowAttached{Stamp: s, Window: 7, Space: 9}},
 		{kWindowMoved, event.WindowMoved{Stamp: s, Window: 7}},
+		{kWindowShown, event.WindowShown{Stamp: s, Window: 7}},
 		{kSessionLocked, event.SessionLocked{Stamp: s}},
 		{kOverviewEnded, event.OverviewEnded{Stamp: s}},
 	}
@@ -116,6 +117,21 @@ func TestAppNotificationsCarryTheRunningApp(t *testing.T) {
 		if got := appTyped(c.kind, s, anki); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("appTyped(%s) = %#v, want %#v", kindNames[c.kind], got, c.want)
 		}
+	}
+}
+
+// An app's title notification reaches the sink naming the app alone, by its
+// process id.
+func TestATitleNotificationReachesTheSinkWithItsAppsProcessID(t *testing.T) {
+	var got []event.Event
+	setSink(func(e event.Event) { got = append(got, e) })
+	defer setSink(nil)
+	emitApp(kAppTitleChanged, arrangement.RunningApp{PID: 501})
+	if len(got) != 1 {
+		t.Fatalf("sink got %+v, want one event", got)
+	}
+	if e, ok := got[0].(event.AppTitleChanged); !ok || e.PID != 501 {
+		t.Fatalf("sink got %#v, want AppTitleChanged of pid 501", got[0])
 	}
 }
 

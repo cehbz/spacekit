@@ -8,7 +8,6 @@
 
 extern void syseventsEmit(int kind, uint32_t display, uint32_t flags, uint32_t window, uint64_t space);
 extern void syseventsEmitApp(int kind, int pid, char *bundle, char *name);
-extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *outID);
 extern void syseventsMainCall(uintptr_t handle);
 
 // Must match kindNames in sysevents.go.
@@ -36,7 +35,8 @@ enum {
 	kAppHidden,
 	kAppShown,
 	kAppTerminated,
-	kWindowTitleChanged,
+	kAppTitleChanged,
+	kWindowShown,
 };
 
 static int observeDock(void);
@@ -88,7 +88,7 @@ static void displayChanged(CGDirectDisplayID display, CGDisplayChangeSummaryFlag
 // Window-server connection notifications, delivered on the main run loop.
 // Types and payloads were measured on macOS 26 (see the design spec):
 // 1325/1326 attach/detach carry a u64 space id then a u32 window id;
-// 1327/1328/1329 carry a u64 space id; 1401 carries nothing; 806/807/804
+// 1327/1328/1329 carry a u64 space id; 1401 carries nothing; 806/807/804/815
 // carry a u32 window id.
 typedef void (*sls_notify_cb)(uint32_t type, void *data, size_t len, void *ctx, int cid);
 typedef int (*sls_cid_fn)(void);
@@ -99,7 +99,7 @@ static const struct { uint32_t type; int kind; } slsTypes[] = {
 	{1327, kSpaceCreated}, {1328, kSpaceDestroyed},
 	{1329, kSpaceSwitched}, {1401, kSpaceSwitched},
 	{806, kWindowMoved}, {807, kWindowResized},
-	{804, kWindowDestroyed},
+	{804, kWindowDestroyed}, {815, kWindowShown},
 };
 
 static void slsNotify(uint32_t type, void *data, size_t len, void *ctx, int cid) {
@@ -117,7 +117,7 @@ static void slsNotify(uint32_t type, void *data, size_t len, void *ctx, int cid)
 	case 1327: case 1328: case 1329:
 		if (len >= 8) memcpy(&space, data, 8);
 		break;
-	case 806: case 807: case 804:
+	case 806: case 807: case 804: case 815:
 		if (len >= 4) memcpy(&window, data, 4);
 		break;
 	}
@@ -197,16 +197,9 @@ int sysevents_observe_dock(void) { return observeDock(); }
 // Each running app's title observer, by pid.
 static NSMutableDictionary<NSNumber *, id> *titleObservers;
 
-// titleChanged reports a window's title change; an app reports its other
-// elements' titles too, which are left out.
+// titleChanged reports that a title of the app's changed, not which.
 static void titleChanged(AXObserverRef o, AXUIElementRef el, CFStringRef name, void *ctx) {
-	CFTypeRef role = NULL;
-	if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) != kAXErrorSuccess) return;
-	BOOL window = role && CFEqual(role, kAXWindowRole);
-	if (role) CFRelease(role);
-	CGWindowID wid = 0;
-	if (!window || _AXUIElementGetWindow(el, &wid) != kAXErrorSuccess || wid == 0) return;
-	syseventsEmit(kWindowTitleChanged, 0, 0, wid, 0);
+	syseventsEmitApp(kAppTitleChanged, (int)(intptr_t)ctx, "", "");
 }
 
 // Watches a running app's title changes: 0, or the AXError that refused it.
@@ -216,7 +209,7 @@ int sysevents_watch_titles(int pid) {
 	AXError err = AXObserverCreate(pid, titleChanged, &o);
 	if (err != kAXErrorSuccess) return err;
 	AXUIElementRef app = AXUIElementCreateApplication(pid);
-	err = AXObserverAddNotification(o, app, kAXTitleChangedNotification, NULL);
+	err = AXObserverAddNotification(o, app, kAXTitleChangedNotification, (void *)(intptr_t)pid);
 	CFRelease(app);
 	if (err != kAXErrorSuccess) {
 		CFRelease(o);

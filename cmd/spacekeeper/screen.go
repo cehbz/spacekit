@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"sort"
 
 	"github.com/cehbz/spacekit/internal/arrangement"
@@ -28,8 +29,20 @@ type reader interface {
 	// appHidden is a running app's hidden state, read at its launch.
 	appHidden(pid int) (bool, error)
 	// watchTitles asks a running app to report its windows' title changes
-	// (event.WindowTitleChanged).
+	// (event.AppTitleChanged).
 	watchTitles(pid int) error
+	// orderedIn reports whether the window server has a window ordered in; a
+	// minimized or closed window is ordered out while it stays listed.
+	orderedIn(wid uint32) (bool, error)
+	// titles is the window server's titles of the windows given, in one read;
+	// a window its list omits is left out.
+	titles(wids []uint32) (map[uint32]string, error)
+	// screenRecording reports whether the agent has the Screen Recording
+	// grant, without which every title reads empty.
+	screenRecording() bool
+	// sessionLocked reports whether the login session is locked, read at the
+	// screen's start.
+	sessionLocked() bool
 }
 
 // errAXUntrusted is an Accessibility list read without the Accessibility
@@ -48,6 +61,12 @@ func (liveReader) visibleFrame(uuid string) (layout.Rect, error)          { retu
 func (liveReader) axList(pid int) (map[uint32]string, error)              { return skylight.WindowSubroles(pid) }
 func (liveReader) appHidden(pid int) (bool, error)                        { return skylight.AppHidden(pid) }
 func (liveReader) watchTitles(pid int) error                              { return sysevents.WatchTitles(pid) }
+func (liveReader) orderedIn(wid uint32) (bool, error)                     { return skylight.WindowOrderedIn(wid) }
+func (liveReader) titles(wids []uint32) (map[uint32]string, error) {
+	return skylight.WindowTitles(wids)
+}
+func (liveReader) screenRecording() bool { return skylight.ScreenRecordingGranted() }
+func (liveReader) sessionLocked() bool   { return skylight.SessionLocked() }
 
 // screen keeps Current from the window server's events and the system's app
 // notifications, and publishes it by value after every change. It owns the
@@ -66,26 +85,30 @@ type screen struct {
 	pendingGone              map[uint32]bool              // listed windows the last validation's read did not list
 	pendingApps              map[int]*arrangement.AppSeen // last validation's differing running apps, by pid: the app as read, nil when gone
 	lastTitle                map[uint32]string            // each window's title at its latest read
-	lastKind                 map[uint32]windowKind        // each window's kind at its latest check
+	unsettled                map[uint32]bool              // windows whose own events have not settled
 	axLost                   bool                         // the latest Accessibility list was read without the grant
 	axFailed                 map[int]bool                 // apps whose Accessibility lists failed since they last listed, by pid
 	titleTried               map[int]bool                 // apps whose title changes the screen asked to watch, by pid
+	titlesLost               bool                         // the latest look found no Screen Recording grant
 	locked                   bool                         // the login session is locked
+	overview                 bool                         // Mission Control or Exposé is showing
 	sendFailing, overflowing bool
 }
 
 // newScreen subscribes at once; run takes the seed read.
 func newScreen(b *bus.Bus, r reader, onMain func(func())) *screen {
 	return &screen{b: b, r: r, onMain: onMain, send: skylight.RequestWindowNotifications, axFailed: map[int]bool{},
-		titleTried: map[int]bool{},
-		sub: b.Subscribe("screen", event.WindowAttached{}, event.WindowDetached{}, event.WindowMoved{}, event.WindowResized{}, event.WindowTitleChanged{},
+		titleTried: map[int]bool{}, unsettled: map[uint32]bool{},
+		sub: b.Subscribe("screen", event.WindowAttached{}, event.WindowDetached{}, event.WindowMoved{}, event.WindowResized{}, event.WindowShown{},
 			event.WindowDestroyed{}, event.SpaceCreated{}, event.SpaceDestroyed{}, event.SpaceSwitched{}, event.DisplayReconfigured{},
-			event.AppLaunched{}, event.AppHidden{}, event.AppShown{}, event.AppTerminated{},
-			event.SessionLocked{}, event.SessionUnlocked{}, Tick{})}
+			event.AppLaunched{}, event.AppHidden{}, event.AppShown{}, event.AppTerminated{}, event.AppTitleChanged{},
+			event.SessionLocked{}, event.SessionUnlocked{}, event.OverviewShown{}, event.OverviewEnded{},
+			WindowQuiet{}, DisplayQuiet{}, Tick{})}
 }
 
 func (s *screen) run(ctx context.Context) {
 	defer s.sub.Close()
+	s.onMain(func() { s.locked = s.r.sessionLocked() })
 	s.seed()
 	for {
 		select {
@@ -104,10 +127,12 @@ func (s *screen) handle(e event.Event) {
 	switch e.(type) { // taken before the seed read too
 	case event.SessionLocked:
 		s.locked = true
-		return
 	case event.SessionUnlocked:
 		s.locked = false
-		return
+	case event.OverviewShown:
+		s.overview = true
+	case event.OverviewEnded:
+		s.overview = false
 	}
 	if s.pic == nil { // not started: the seed read failed or was deferred
 		if _, ok := e.(Tick); ok {
@@ -126,12 +151,22 @@ func (s *screen) handle(e event.Event) {
 		s.readOne(e.Window)
 	case event.WindowResized:
 		s.readOne(e.Window)
-	case event.WindowTitleChanged:
-		// An app reports its other elements' titles too; a window not yet
-		// held is read at its attach.
-		if _, held := s.pic.window(e.Window); held {
+	case event.WindowShown:
+		if _, held := s.pic.window(e.Window); held && s.pic.settledKind(e.Window) == kindUnknown {
 			s.readOne(e.Window)
 		}
+	case WindowQuiet:
+		delete(s.unsettled, e.Window)
+		s.ask(func(w layout.LiveWindow) bool { return w.ID == e.Window })
+	case DisplayQuiet:
+		// The settler drops the window runs a display change cuts short.
+		cut := s.unsettled
+		s.unsettled = map[uint32]bool{}
+		s.ask(func(w layout.LiveWindow) bool { return cut[w.ID] })
+	case event.SessionUnlocked, event.OverviewEnded:
+		s.ask(anyWindow)
+	case event.AppTitleChanged:
+		s.readAppTitles(e.PID)
 	case event.WindowDetached:
 		sp, placed := s.pic.winSpace[e.Window]
 		d, fs := s.pic.fsWindow[e.Window]
@@ -140,12 +175,14 @@ func (s *screen) handle(e event.Event) {
 		}
 	case event.WindowDestroyed:
 		s.remove(e.Window, false)
+		delete(s.pic.kinds, e.Window)
 	case event.AppLaunched:
 		s.launched(e.RunningApp)
 	case event.AppHidden:
 		s.hide(e.RunningApp, true)
 	case event.AppShown:
 		s.hide(e.RunningApp, false)
+		s.ask(func(w layout.LiveWindow) bool { return w.OwnerPID == e.PID })
 	case event.AppTerminated:
 		s.terminated(e.RunningApp)
 	}
@@ -207,15 +244,18 @@ func (s *screen) terminated(a arrangement.RunningApp) {
 // its listing and takes the read's space and frame; one Current does not hold
 // is not placed and leaves all. A held window read on no known space is in
 // transit. A window that is not placeable is removed. A read the window list
-// answered is a read of the window's title; it checks no kind, which only the
-// minute's full read does.
+// answered is a read of the window's title, unless the Screen Recording grant
+// is missing.
 func (s *screen) readOne(wid uint32) {
 	var w layout.LiveWindow
 	var spaces []uint64
 	var err error
 	s.onMain(func() { w, spaces, err = s.r.window(wid) })
 	held, isHeld := s.pic.window(wid)
-	titleRead := err == nil
+	titleRead := err == nil && (w.Title != "" || s.titlesGranted())
+	if err == nil && !titleRead {
+		w.Title = held.Title
+	}
 	switch {
 	case errors.Is(err, skylight.ErrNotListed) && isHeld:
 		if w.ID == wid { // the bounds read
@@ -315,8 +355,9 @@ func (s *screen) remove(wid uint32, listed bool) {
 	delete(s.pic.fsSpaceOf, wid)
 	delete(s.pic.settled, wid)
 	delete(s.lastTitle, wid)
-	delete(s.pic.kinds, wid)
-	delete(s.lastKind, wid)
+	if !listed {
+		delete(s.pic.kinds, wid)
+	}
 	for i := range s.pic.windows {
 		if s.pic.windows[i].ID == wid {
 			s.pic.windows = append(s.pic.windows[:i], s.pic.windows[i+1:]...)
@@ -350,11 +391,17 @@ func (s *screen) readSpaces() {
 		disps = append(disps, d)
 	}
 	sort.Strings(disps)
+	shown := map[uint64]bool{}
 	for _, d := range disps {
 		if sp := s.pic.currentOf[d]; sp != before[d] {
 			s.b.Publish(SpaceShown{Stamp: event.Now(), Display: d, Space: sp})
+			shown[sp] = true
 		}
 	}
+	s.ask(func(w layout.LiveWindow) bool {
+		sp, placed := s.pic.spaceOf(w.ID)
+		return placed && shown[sp]
+	})
 }
 
 // publish emits Current, as a fresh copy, and then the change. Bus delivery
@@ -362,6 +409,11 @@ func (s *screen) readSpaces() {
 // change (the restorer's RestoreEnded) reaches the model after the Current it
 // describes.
 func (s *screen) publish(c WindowChanged) {
+	if c.Gone {
+		delete(s.unsettled, c.Window)
+	} else {
+		s.unsettled[c.Window] = true
+	}
 	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
 	s.b.Publish(c)
 }
@@ -385,9 +437,11 @@ func (s *screen) seed() {
 	s.pic.settled = map[uint32]string{}
 	s.pic.kinds = map[uint32]windowKind{}
 	s.lastTitle = map[uint32]string{}
-	s.lastKind = map[uint32]windowKind{}
 	s.request()
+	s.titlesGranted()
+	settled := s.settleKinds(anyWindow)
 	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
+	s.kindsSettled(settled)
 }
 
 // validate compares a read of the screen with Current. Every difference is
@@ -399,9 +453,10 @@ func (s *screen) seed() {
 // overview shows thumbnails, compares nothing and leaves the previous
 // validation's differences standing, so consecutive validations span it.
 // A window read on a space Current does not know waits for the space event.
-// A compared read is a read of the title of every window Current holds, and
-// a check of the kind of every one of them on a shown space unless the
-// session is locked.
+// A compared read is a read of the title of every window Current holds,
+// unless the Screen Recording grant is missing.
+// The read also corrects whether the overview is showing, and finding a missed
+// end asks about the windows of unknown kind.
 func (s *screen) validate(cause string) {
 	var fresh *snapshot
 	var err error
@@ -410,10 +465,14 @@ func (s *screen) validate(cause string) {
 		failures.fail(failf("validate (%s): read failed: %v", cause, err))
 		return
 	}
-	if layout.OverviewOpen(fresh.all) {
+	missedEnd := s.overview
+	s.overview = layout.OverviewOpen(fresh.all)
+	missedEnd = missedEnd && !s.overview
+	if s.overview {
 		log.Printf("validate (%s): overview open, nothing compared", cause)
 		return
 	}
+	granted := s.titlesGranted()
 	next := map[uint32]*layout.LiveWindow{}
 	nextSpace := map[uint32]uint64{}
 	var adopt []difference
@@ -424,6 +483,9 @@ func (s *screen) validate(cause string) {
 			continue // spaces follow space events; a difference there is only reported
 		}
 		w, placed := fresh.window(d.window)
+		if held, ok := s.pic.window(d.window); ok && !granted {
+			w.Title = held.Title
+		}
 		if placed {
 			next[d.window] = &w
 			nextSpace[d.window] = fresh.winSpace[d.window]
@@ -451,13 +513,13 @@ func (s *screen) validate(cause string) {
 		delete(s.pending, d.window)
 	}
 	s.validateApps(cause, fresh)
-	titled := s.readTitles(fresh)
-	settled := s.checkKinds(fresh)
-	if titled || len(settled) > 0 {
+	if granted && s.readTitles(fresh) {
 		s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
 	}
-	s.kindsSettled(settled)
 	s.unlist(cause, fresh)
+	if missedEnd {
+		s.ask(anyWindow)
+	}
 }
 
 // validateApps compares the running apps fresh, a full read, lists with
@@ -561,50 +623,120 @@ func (s *screen) readTitles(fresh *snapshot) bool {
 	return changed
 }
 
-// checkKinds takes fresh, a full read, as a check of the kind of every
-// window Current holds that fresh reads on a shown space, asking each app
-// for its Accessibility list once. While the session is locked it checks
-// nothing, since macOS refuses each app's list and the app logs an error. It
-// returns the windows whose settled kind changed.
-func (s *screen) checkKinds(fresh *snapshot) []uint32 {
-	if s.locked {
+// titlesGranted reports whether the Screen Recording grant is there, without
+// which titles are unread. The look is slow: a read following an event takes
+// it only for an empty title. A missing grant is a failure,
+// reported once each time it is found missing.
+func (s *screen) titlesGranted() bool {
+	var granted bool
+	s.onMain(func() { granted = s.r.screenRecording() })
+	switch {
+	case !granted && !s.titlesLost:
+		failures.fail(failf(`screen: no Screen Recording grant, so titles are unread. Run: open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture", turn on spacekeeper, then run: launchctl kickstart -k gui/%d/bz.ceh.spacekeeper`, os.Getuid()))
+	case granted && s.titlesLost:
+		log.Printf("screen: Screen Recording grant back")
+	}
+	s.titlesLost = !granted
+	return granted
+}
+
+// readAppTitles reads the titles of app pid's windows in Current from the
+// window server in one read, and publishes each window whose title differs. A
+// title that only settles publishes Current alone.
+func (s *screen) readAppTitles(pid int) {
+	var wids []uint32
+	for _, w := range s.pic.windows {
+		if w.OwnerPID == pid {
+			wids = append(wids, w.ID)
+		}
+	}
+	if len(wids) == 0 {
+		return
+	}
+	var titles map[uint32]string
+	var err error
+	s.onMain(func() { titles, err = s.r.titles(wids) })
+	if err != nil {
+		failures.fail(failf("screen: reading titles of pid %d failed: %v", pid, err))
+		return
+	}
+	for _, title := range titles {
+		if title == "" {
+			if !s.titlesGranted() {
+				return
+			}
+			break
+		}
+	}
+	settled := false
+	var changed []layout.LiveWindow
+	for i := range s.pic.windows {
+		w := &s.pic.windows[i]
+		title, read := titles[w.ID]
+		if !read {
+			continue
+		}
+		settled = s.readTitle(w.ID, title) || settled
+		if w.Title != title {
+			w.Title = title
+			changed = append(changed, *w)
+		}
+	}
+	if settled && len(changed) == 0 {
+		s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
+	}
+	for _, w := range changed {
+		s.publish(WindowChanged{Stamp: event.Now(), Window: w.ID, Space: s.pic.winSpace[w.ID], Fullscreen: s.pic.fsWindow[w.ID], Frame: w.Frame})
+	}
+}
+
+func anyWindow(layout.LiveWindow) bool { return true }
+
+// ask settles the kinds of the windows which picks and publishes Current and
+// a KindSettled for each that settled.
+func (s *screen) ask(which func(layout.LiveWindow) bool) {
+	settled := s.settleKinds(which)
+	if len(settled) == 0 {
+		return
+	}
+	s.b.Publish(CurrentChanged{Stamp: event.Now(), Current: s.pic.clone()})
+	s.kindsSettled(settled)
+}
+
+// settleKinds asks the apps of the windows which picks for their
+// Accessibility lists, each app once, and settles the kind of each window an
+// answer is conclusive for (DESIGN.md, Current). It returns those windows.
+func (s *screen) settleKinds(which func(layout.LiveWindow) bool) []uint32 {
+	if s.locked || s.overview {
 		return nil
 	}
 	lists := map[int]map[uint32]string{}
 	var settled []uint32
 	for _, w := range s.pic.windows {
-		if f, ok := fresh.window(w.ID); ok && s.checkKind(fresh, f, lists) {
+		if !which(w) || !s.askable(w) {
+			continue
+		}
+		if k := kindIn(s.pic, w, s.appList(w.OwnerPID, w.OwnerName, lists)); k != kindUnknown {
+			s.pic.kinds[w.ID] = k
 			settled = append(settled, w.ID)
 		}
 	}
 	return settled
 }
 
-// checkKind takes a read of window w, placed in p as the read found it, as
-// a check of its kind when p shows its space: Accessibility lists a window
-// only while its space is shown, so a window on a hidden space is not
-// checked. A window whose running app Current holds hidden checks unknown,
-// since a hidden app lists its windows with another subrole. The kind
-// settles once two consecutive checks agree on standard or not standard; an
-// unknown check breaks a run and leaves the settled kind.
-// lists holds the read's Accessibility lists, one per app. It reports
-// whether the settled kind changed.
-func (s *screen) checkKind(p *snapshot, w layout.LiveWindow, lists map[int]map[uint32]string) bool {
-	sp, placed := p.spaceOf(w.ID)
-	if !placed || !p.current[sp] {
+// askable reports whether window w's app may be asked about it.
+func (s *screen) askable(w layout.LiveWindow) bool {
+	sp, placed := s.pic.spaceOf(w.ID)
+	if s.pic.settledKind(w.ID) != kindUnknown || s.unsettled[w.ID] || !placed || !s.pic.current[sp] || s.pic.hiddenApp(w.OwnerPID) {
 		return false
 	}
-	k := kindUnknown
-	if !s.pic.hiddenApp(w.OwnerPID) {
-		k = kindIn(p, w, s.appList(w.OwnerPID, w.OwnerName, lists))
+	var in bool
+	var err error
+	s.onMain(func() { in, err = s.r.orderedIn(w.ID) })
+	if err != nil {
+		failures.fail(failf("screen: whether window %d is ordered in is unread: %v", w.ID, err))
 	}
-	prev, checked := s.lastKind[w.ID]
-	s.lastKind[w.ID] = k
-	if !checked || prev != k || k == kindUnknown || s.pic.kinds[w.ID] == k {
-		return false
-	}
-	s.pic.kinds[w.ID] = k
-	return true
+	return err == nil && in
 }
 
 // appList is app pid's Accessibility list for one read, asked of the app

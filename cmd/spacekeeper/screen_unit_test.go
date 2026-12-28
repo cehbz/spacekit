@@ -2,15 +2,12 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"log"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/cehbz/spacekit/internal/bus"
 	"github.com/cehbz/spacekit/internal/event"
 )
 
@@ -64,57 +61,72 @@ func TestScreenValidationTakesTheTitleAsRead(t *testing.T) {
 	}
 }
 
-// countingReader counts each app's Accessibility list reads.
-type countingReader struct {
-	*fakeReader
-	mu    sync.Mutex
-	asked map[int]int
-}
-
-func (c *countingReader) axList(pid int) (map[uint32]string, error) {
-	c.mu.Lock()
-	c.asked[pid]++
-	c.mu.Unlock()
-	return c.fakeReader.axList(pid)
-}
-
-func (c *countingReader) askedOf(pid int) int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.asked[pid]
-}
-
-// An app whose Accessibility list fails is asked again at every read, and
-// its failures log one line until it lists again.
-func TestScreenAnAppWhoseListFailsIsAskedAtEveryReadAndLoggedOnce(t *testing.T) {
+// An app whose Accessibility list fails is asked again each time its
+// window's events settle, and its failures log one line until it lists again.
+func TestScreenAnAppWhoseListFailsIsAskedAgainAndLoggedOnceUntilItLists(t *testing.T) {
 	var logged bytes.Buffer
 	flags := log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(os.Stderr); log.SetFlags(flags) })
-	fr := kindReader()
-	fr.axErr = map[int]error{10: errCannotComplete}
-	r := &countingReader{fakeReader: fr, asked: map[int]int{}}
-	b := bus.New()
-	out := b.Subscribe("t", CurrentChanged{})
-	sc := newScreen(b, r, func(fn func()) { fn() })
-	sc.send = func([]uint32) error { return nil }
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go sc.run(ctx)
+	r := kindReader()
+	b, _, out := startScreen(t, r, CurrentChanged{})
 	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	before := r.asks(10)
+	fails := func(want int, after string) {
+		t.Helper()
+		line := "accessibility: A (pid 10) lists no windows: " + errCannotComplete.Error()
+		if got := strings.Count(logged.String(), line); got != want {
+			t.Fatalf("after %s the log:\n%s\nholds %q %d times, want %d", after, logged.String(), line, got, want)
+		}
+	}
 	for i := 0; i < 3; i++ {
-		b.Publish(Tick{Stamp: event.Now(), N: i + 1})
-		b.Publish(event.SpaceSwitched{Stamp: event.Now()}) // a synchronisation point: the full read is done when Current is published
-		expectEvent(t, out, CurrentChanged{}, time.Second)
+		askKind(t, b, r, out, nil, errCannotComplete)
 	}
-	b.Publish(event.SpaceSwitched{Stamp: event.Now()}) // the third full read is done when this one's Current is published
-	expectEvent(t, out, CurrentChanged{}, time.Second)
-	if n := r.askedOf(10); n != 3 {
-		t.Fatalf("three reads after a failed list asked the app %d times, want three", n)
+	wantAsks(t, r, 10, before+3, "three failed lists")
+	fails(1, "three failed lists")
+	askKind(t, b, r, out, listsNone, nil)
+	askKind(t, b, r, out, nil, errCannotComplete)
+	fails(2, "a list and another failure")
+}
+
+// A title read is proof of the grant: only an empty one has it read.
+func TestScreenATitledReadDoesNotReadTheScreenRecordingGrant(t *testing.T) {
+	r := titledReader()
+	setTitle(r, 1, "one")
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	looks := func() int {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.grantReads
 	}
-	want := "accessibility: A (pid 10) lists no windows: " + errCannotComplete.Error()
-	if lines := strings.Count(logged.String(), want); lines != 1 {
-		t.Fatalf("log:\n%s\nwant one line %q, got %d", logged.String(), want, lines)
+	before := looks()
+	if before == 0 {
+		t.Fatal("startup did not read the grant")
+	}
+	for i := 0; i < 3; i++ {
+		readTitled(t, b, r, out, "one")
+	}
+	publishAndSync(t, b, out, event.AppTitleChanged{Stamp: event.Now(), PID: 10})
+	if got := looks(); got != before {
+		t.Fatalf("three titled reads and a title notification read the grant %d times, want none", got-before)
+	}
+}
+
+// A difference validation adopts without the Screen Recording grant keeps
+// the title Current holds.
+func TestScreenAnAdoptedMoveWithoutScreenRecordingKeepsTheTitle(t *testing.T) {
+	r := &fakeReader{pic: testPicture()}
+	setTitle(r, 1, "one")
+	b, _, out := startScreen(t, r, CurrentChanged{})
+	expectEvent(t, out, CurrentChanged{}, time.Second) // startup
+	r.grantScreenRecording(false)
+	r.editPic(func(p *snapshot) { p.windows[0].Frame.X += 300 })
+	want := r.pic.windows[0].Frame
+	tickAndSync(t, b, out)
+	w, _ := tickAndSync(t, b, out).window(1)
+	if w.Frame != want || w.Title != "one" {
+		t.Fatalf("after two full reads of the move: frame %v, title %q; want %v, one", w.Frame, w.Title, want)
 	}
 }

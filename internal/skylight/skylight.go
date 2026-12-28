@@ -153,6 +153,31 @@ static int sk_window_bounds(uint32_t wid, double *x, double *y, double *w, doubl
 	return 0;
 }
 
+// sk_window_ordered_in writes whether wid is ordered in. Returns -1 when the
+// symbol is missing, else the CGError.
+static int sk_window_ordered_in(uint32_t wid, int *in) {
+	typedef CGError (*fn)(int, uint32_t, uint8_t *);
+	static fn f = NULL;
+	if (!f) f = (fn)sk_sym("SLSWindowIsOrderedIn", "CGSWindowIsOrderedIn");
+	if (!f) return -1;
+	uint8_t v = 0;
+	CGError rc = f(sk_cid(), wid, &v);
+	*in = v != 0;
+	return (int)rc;
+}
+
+// sk_window_descriptions is the window server's listing of n windows.
+static CFDataRef sk_window_descriptions(uint32_t *wids, int n) {
+	CFMutableArrayRef ids = CFArrayCreateMutable(NULL, n, NULL);
+	for (int i = 0; i < n; i++) CFArrayAppendValue(ids, (const void *)(uintptr_t)wids[i]);
+	CFArrayRef arr = CGWindowListCreateDescriptionFromArray(ids);
+	CFRelease(ids);
+	if (!arr) return NULL;
+	CFDataRef d = sk_plist(arr);
+	CFRelease(arr);
+	return d;
+}
+
 typedef CFTypeRef (*sk_query_fn)(int, CFArrayRef, int);
 typedef CFTypeRef (*sk_copy_fn)(CFTypeRef);
 typedef int (*sk_count_fn)(CFTypeRef);
@@ -213,7 +238,6 @@ int sk_window_ax_frame(int pid, uint32_t wid, double *x, double *y, double *w, d
 int sk_window_ax_role(int pid, uint32_t wid, char *role, char *subrole, int n);
 int sk_set_window_frame(int pid, uint32_t wid, double x, double y, double w, double h);
 int sk_set_window_fullscreen(int pid, uint32_t wid, int on);
-CFDataRef sk_window_titles(int pid);
 int sk_ax_trusted(void);
 CFDataRef sk_window_subroles(int pid, int *axerr, int *subrole);
 // Implemented in app.m.
@@ -390,22 +414,32 @@ func ScreenRecordingGranted() bool { return bool(C.CGPreflightScreenCaptureAcces
 // often does not bind.
 func RequestScreenRecording() bool { return bool(C.CGRequestScreenCaptureAccess()) }
 
-// WindowTitlesForPID returns an app's window titles keyed by CGWindowID, read
-// via Accessibility (no Screen Recording needed). Empty if AX is unavailable.
-func WindowTitlesForPID(pid int) map[uint32]string {
-	d := C.sk_window_titles(C.int(pid))
-	out := map[uint32]string{}
-	var entries []struct {
-		ID    uint64 `plist:"id"`
-		Title string `plist:"title"`
+// WindowOrderedIn reports whether the window server has wid ordered in: a
+// minimized or closed window and a hidden app's are listed but ordered out.
+func WindowOrderedIn(wid uint32) (bool, error) {
+	var in C.int
+	if rc := C.sk_window_ordered_in(C.uint32_t(wid), &in); rc != 0 {
+		return false, fmt.Errorf("SLSWindowIsOrderedIn of window %d: %d", wid, int(rc))
 	}
-	if decodeData(d, "AXTitle list", &entries) != nil {
-		return out
+	return in != 0, nil
+}
+
+// WindowTitles is the window server's titles of the windows given, in one
+// read, empty without the Screen Recording grant; an unlisted window is left
+// out. Main thread only.
+func WindowTitles(wids []uint32) (map[uint32]string, error) {
+	out := make(map[uint32]string, len(wids))
+	if len(wids) == 0 {
+		return out, nil
 	}
-	for _, e := range entries {
-		out[uint32(e.ID)] = e.Title
+	var wins []WindowInfo
+	if err := decodeData(C.sk_window_descriptions((*C.uint32_t)(unsafe.Pointer(&wids[0])), C.int(len(wids))), "window descriptions", &wins); err != nil {
+		return nil, err
 	}
-	return out
+	for _, w := range wins {
+		out[w.Number] = w.Name
+	}
+	return out, nil
 }
 
 // RunningApp is one process of an app as NSWorkspace lists it, with its
