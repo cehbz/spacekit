@@ -138,8 +138,12 @@ func (m *model) launch(a arrangement.RunningApp) error {
 	if a.Launched.IsZero() {
 		return nil
 	}
-	if err := m.st.Launch(a.App, m.session(), a.Launched); err != nil {
+	n, err := m.st.Launch(a.App, m.session(), a.Launched)
+	if err != nil {
 		return fmt.Errorf("%s (pid %d) launched: %w", a.Name, a.PID, err)
+	}
+	if n > 0 {
+		log.Printf("%s (pid %d) launched: %d window(s) expected", a.Name, a.PID, n)
 	}
 	return nil
 }

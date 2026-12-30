@@ -441,7 +441,7 @@ func twoWindows(t *testing.T, s *Store) (arrangement.App, int64, []arrangement.R
 // expect launches a at at in session and returns the windows expected then.
 func expect(t *testing.T, s *Store, a arrangement.App, session, at time.Time) map[int64]bool {
 	t.Helper()
-	if err := s.Launch(a, session, at); err != nil {
+	if _, err := s.Launch(a, session, at); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Expected(session, at)
@@ -511,7 +511,7 @@ func TestALaunchNoLaterThanTheLatestChangesNothing(t *testing.T) {
 	end(t, s, 1, t0.Add(2*time.Minute))
 	end(t, s, 2, t0.Add(2*time.Minute))
 	for _, at := range []time.Time{launch, t0} {
-		if err := s.Launch(a, session, at); err != nil {
+		if _, err := s.Launch(a, session, at); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := s.Expected(session, t0.Add(3*time.Minute)); err != nil || len(got) != 0 {

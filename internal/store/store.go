@@ -763,49 +763,55 @@ func (s *Store) LastRecorded(before time.Time) (time.Time, error) {
 // last had open expected (DESIGN.md, App). A launch no later than the latest
 // recorded, or of an app with no record, changes nothing. Windows still
 // expected from the launch before stay so; none are added when one of the
-// app's windows was open at at.
-func (s *Store) Launch(a arrangement.App, session, at time.Time) error {
+// app's windows was open at at. It returns how many windows a launch leaves
+// expected.
+func (s *Store) Launch(a arrangement.App, session, at time.Time) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	var app, before int64
 	err = tx.QueryRow(`SELECT id, COALESCE(launched, 0) FROM app
 		WHERE bundle = ?1 AND (?1 <> '' OR name = ?2)`, a.Bundle, a.Name).Scan(&app, &before)
 	if err == sql.ErrNoRows {
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	ms := at.UnixMilli()
 	if ms <= before {
-		return nil
+		return 0, nil
 	}
 	until, err := expectedUntil(tx, before, session.Unix(), ms)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if ms > until {
 		if _, err := tx.Exec(`DELETE FROM expected_window
 			WHERE window_id IN (SELECT id FROM window WHERE app_id = ?)`, app); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if _, err := tx.Exec(`UPDATE app SET launched = ? WHERE id = ?`, ms, app); err != nil {
-		return err
+		return 0, err
 	}
 	wins, err := lastOpen(tx, app, session.Unix(), ms)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, win := range wins {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO expected_window(window_id) VALUES (?)`, win); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return tx.Commit()
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM expected_window
+		WHERE window_id IN (SELECT id FROM window WHERE app_id = ?)`, app).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 // expectedUntil is when an app launched at launched (unix ms) stops expecting

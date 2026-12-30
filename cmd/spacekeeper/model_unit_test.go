@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
+	"log"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/cehbz/spacekit/internal/arrangement"
 	"github.com/cehbz/spacekit/internal/bus"
 	"github.com/cehbz/spacekit/internal/store"
 )
@@ -109,5 +113,34 @@ func TestTickSkipsMarksOfUnmanagedApps(t *testing.T) {
 	m.reconcileMarked()
 	if clock.reads == 0 {
 		t.Fatal("the tick did not reconcile with managed A's window 1 marked")
+	}
+}
+
+// A launch that leaves windows expected logs how many, once: B's window 2 at
+// its relaunch, and nothing for A, whose window is still open, or for B's
+// launch seen again.
+func TestALaunchLogsHowManyWindowsItExpects(t *testing.T) {
+	st, _ := faultyStore(t)
+	clock := &testClock{at: time.Date(2026, 11, 7, 7, 1, 0, 0, time.UTC)}
+	m := idleModel(st, 7, clock)
+	m.reconcile("startup", nil, nil, false, nil) // adopts windows 1 (A) and 2 (B)
+	if err := st.End(m.session(), 2, clock.now()); err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	flags := log.Flags()
+	log.SetOutput(&logged)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(os.Stderr); log.SetFlags(flags) })
+	a, b := running(appA, 20), running(appB, 21)
+	a.Launched = clock.now().Add(time.Minute)
+	b.Launched = a.Launched
+	for _, r := range []arrangement.RunningApp{a, b, b} {
+		if err := m.launch(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := "B (pid 21) launched: 1 window(s) expected\n"; logged.String() != want {
+		t.Fatalf("log:\n%s\nwant %q", logged.String(), want)
 	}
 }
