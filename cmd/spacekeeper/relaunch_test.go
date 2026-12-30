@@ -665,3 +665,28 @@ func TestAnAppLaunchedAsTheAgentStartsGetsItsWindowsBack(t *testing.T) {
 		t.Fatalf("window 12: %v, want restored", ks)
 	}
 }
+
+// An older process of an app seen again is not a launch: B relaunches with a
+// helper it started at the login still running, and Current holds the helper
+// but not yet the new process when the window comes back, 6 minutes after the
+// helper started and a second after the relaunch.
+func TestAnOlderProcessSeenAgainIsNotALaunch(t *testing.T) {
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
+	quitB(b, clock, 11, 30*time.Millisecond, 2)
+	clock.advance(3 * time.Second)
+	launchAt(b, clock, 21)
+	clock.advance(time.Second)
+	helper := running(appB, 15)
+	helper.Launched = day7.Add(5 * time.Minute)
+	b.Publish(current(holding(withB(21, 100, layout.LiveWindow{ID: 12, Title: "host.local", Frame: bTwo}), arrangement.AppSeen{RunningApp: helper})))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
+	ds, _ := reconcileOf(t, out, 12)
+	if got := boundTo(t, st, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", got, recs[2])
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Restore {
+		t.Fatalf("window 12: %v, want restored", ks)
+	}
+}
