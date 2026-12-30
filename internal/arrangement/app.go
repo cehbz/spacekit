@@ -1,5 +1,7 @@
 package arrangement
 
+import "time"
+
 // App is an owner of windows, known by its bundle id, or by its name when it
 // has none (DESIGN.md, App).
 type App struct{ Bundle, Name string }
@@ -16,7 +18,8 @@ func (a App) key() string {
 // App). A relaunched app is a new running app of the same App.
 type RunningApp struct {
 	App
-	PID int
+	PID      int
+	Launched time.Time // when the process started, as macOS reports it
 }
 
 // AppSeen is a running app with its hidden state, as Current holds it.

@@ -11,17 +11,18 @@ import (
 	"github.com/cehbz/spacekit/internal/store"
 )
 
-// The relaunch tests (DESIGN.md, App and Binding): an app's windows carry
-// over its relaunch in the same login session. B's windows are recorded on s2
+// The launch tests (DESIGN.md, App and Binding): at an app's launch the
+// windows it last had open are expected back. B's windows are recorded on s2
 // at the login of day 7; ten minutes on, past the login's 5 minutes, B quits
-// and relaunches, and its windows come back on s1 at their frames, titled
+// and launches again, and its windows come back on s1 at their frames, titled
 // as iTerm's are at launch, with the host name: frame and recency alone
-// score below a new window's margin, and the carry-over ratio lifts them
-// above it.
+// score below a new window's margin, and the return ratio lifts them above
+// it.
 
 var (
 	bTwo   = layout.Rect{X: 10, Y: 10, W: 200, H: 200}
 	bThree = layout.Rect{X: 400, Y: 300, W: 300, H: 250}
+	bFour  = layout.Rect{X: 100, Y: 500, W: 700, H: 450}
 )
 
 // stampAt is an event stamped at the clock's time, without counting a read.
@@ -81,7 +82,10 @@ func quitB(b *bus.Bus, clock *testClock, pid int, gap time.Duration, wids ...uin
 
 // launchAt publishes B's launch as pid.
 func launchAt(b *bus.Bus, clock *testClock, pid int) {
-	b.Publish(event.AppLaunched{Stamp: stampAt(clock, 0), RunningApp: running(appB, pid)})
+	at := stampAt(clock, 0)
+	r := running(appB, pid)
+	r.Launched = at.At
+	b.Publish(event.AppLaunched{Stamp: at, RunningApp: r})
 }
 
 // backOnS1 publishes B's windows ws as pid on s1, titled with the host name,
@@ -131,11 +135,11 @@ func TestRelaunchedAppsWindowBindsToTheWindowItsAppEndedAndIsRestored(t *testing
 	}
 }
 
-// A window the app closed more than 2 s before it quit is not carried over:
-// of B's two windows, 3 ended 30 ms before the quit, so B quit with it, and 2 ended 3 s
-// before and is not, so after the relaunch window 2's frame is a new window,
-// adopted where it is, and window 3's binds to its record.
-func TestAWindowClosedMoreThanTwoSecondsBeforeItsAppQuitIsNotCarriedOver(t *testing.T) {
+// A window that ended more than 2 s before the app's next to end is not
+// expected: of B's two windows, 3 ended 30 ms before the quit and is, and 2
+// ended 3 s before and is not, so after the relaunch window 2's frame is a
+// new window, adopted where it is, and window 3's binds to its record.
+func TestAWindowClosedMoreThanTwoSecondsBeforeTheAppsLastIsNotExpected(t *testing.T) {
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -159,11 +163,11 @@ func TestAWindowClosedMoreThanTwoSecondsBeforeItsAppQuitIsNotCarriedOver(t *test
 	}
 }
 
-// A window arriving more than 5 minutes after its app's relaunch is scored
-// as in any other reconciliation: of the two windows B quit with, the one back 4
+// A window arriving more than 5 minutes after its app's launch is no longer
+// expected: of the two windows B quit with, the one back 4
 // minutes after the relaunch binds to its record, and the one back at 6
 // minutes is a new window, adopted where it is.
-func TestAWindowMoreThanFiveMinutesAfterTheRelaunchIsNotCarriedOver(t *testing.T) {
+func TestAWindowIsNotExpectedMoreThanFiveMinutesAfterTheLaunch(t *testing.T) {
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -189,12 +193,13 @@ func TestAWindowMoreThanFiveMinutesAfterTheRelaunchIsNotCarriedOver(t *testing.T
 	}
 }
 
-// The relaunch is the app's first launch after its quit: a later launch, such
-// as Anki's real process after its launcher, does not restart the 5 minutes.
-// Of B's two windows, the one back 4 minutes after the first launch binds to
-// its record; B launches again at 4.5 minutes, and the other window, back 5.5
-// minutes after the first launch and 1 after the second, is a new window.
-func TestTheRelaunchIsTheFirstLaunchAfterTheQuit(t *testing.T) {
+// A later launch, such as Anki's real process after its launcher, restarts
+// the 5 minutes for a window still expected. Of B's two windows, the one back
+// 4 minutes after the first launch binds to its record; B launches again at
+// 4.5 minutes, and the other window, back 5.5 minutes after the first launch
+// and 1 after the second, binds to its record too.
+func TestALaterLaunchRestartsTheFiveMinutes(t *testing.T) {
+	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -219,19 +224,19 @@ func TestTheRelaunchIsTheFirstLaunchAfterTheQuit(t *testing.T) {
 	b.Publish(current(p))
 	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 12})
 	ds, _ := reconcileOf(t, out, 12)
-	if got := boundTo(t, st, 12); got == recs[2] {
-		t.Fatalf("window 12, 5.5 minutes after the first launch and 1 after the second, bound to window 2's record %d, want a new window", got)
+	if got := boundTo(t, st, 12); got != recs[2] {
+		t.Fatalf("window 12, 5.5 minutes after the first launch and 1 after the second, bound to record %d, want window 2's record %d", got, recs[2])
 	}
-	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
-		t.Fatalf("window 12: %v, want adopted where it is", ks)
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Restore {
+		t.Fatalf("window 12: %v, want restored", ks)
 	}
 }
 
-// An app's first launch in a new login session is not a relaunch: its
-// window, after the login's 5 minutes, is a new window, adopted where it is.
-// A quit and relaunch within that login is one: B quits with the new window,
-// and the relaunch's window binds to it.
-func TestAnAppsFirstLaunchInANewLoginIsNotARelaunch(t *testing.T) {
+// An app's first launch in a new login session expects the windows it last
+// had open, however long after the login: B, launched six minutes after the
+// login's first reconciliation, gets window 2 back.
+func TestAnAppsFirstLaunchInANewLoginExpectsTheWindowsItLastHadOpen(t *testing.T) {
+	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -249,34 +254,18 @@ func TestAnAppsFirstLaunchInANewLoginIsNotARelaunch(t *testing.T) {
 	clock8.advance(time.Second)
 	backOnS1(b, 21, layout.LiveWindow{ID: 12, Frame: bTwo})
 	ds, _ := reconcileOf(t, out, 12)
-	rec12 := mustWindow(t, st, day8, 12)
-	if rec12 == recs[2] {
-		t.Fatalf("window 12 at the next login bound to window 2's record %d, want a new window", rec12)
+	if got := mustWindow(t, st, day8, 12); got != recs[2] {
+		t.Fatalf("window 12 at the next login bound to record %d, want window 2's record %d", got, recs[2])
 	}
-	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
-		t.Fatalf("window 12: %v, want adopted where it is", ks)
-	}
-
-	clock8.advance(time.Minute)
-	b.Publish(current(testPicture()))
-	b.Publish(event.WindowDestroyed{Stamp: stampAt(clock8, -30*time.Millisecond), Window: 12})
-	b.Publish(event.AppTerminated{Stamp: stampAt(clock8, 0), RunningApp: running(appB, 21)})
-	clock8.advance(3 * time.Second)
-	launchAt(b, clock8, 22)
-	clock8.advance(time.Second)
-	p := withB(22, 200, layout.LiveWindow{ID: 14, Title: "host.local", Frame: bTwo})
-	b.Publish(current(p))
-	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 14})
-	reconcileOf(t, out, 14)
-	if got := mustWindow(t, st, day8, 14); got != rec12 {
-		t.Fatalf("window 14, relaunched within the login, bound to record %d, want window 12's record %d", got, rec12)
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Restore {
+		t.Fatalf("window 12: %v, want restored", ks)
 	}
 }
 
-// The windows an app quit with outlast an agent restart between its quit and its
-// relaunch: the relaunch's window, seen by the restarted agent, binds to the
+// The windows an app last had open outlast an agent restart between its quit
+// and its relaunch: the relaunch's window, seen by the restarted agent, binds to the
 // window the app ended and is restored.
-func TestTheWindowsAnAppQuitWithOutlastAnAgentRestartBeforeTheRelaunch(t *testing.T) {
+func TestTheWindowsAnAppLastHadOpenOutlastAnAgentRestartBeforeTheRelaunch(t *testing.T) {
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -301,9 +290,8 @@ func TestTheWindowsAnAppQuitWithOutlastAnAgentRestartBeforeTheRelaunch(t *testin
 
 // An app that relaunches as a windowless launcher, which quits, then the
 // process that shows its window, as Anki does, still has its windows
-// carried over: the launcher's quit ends no window and leaves the windows B
-// quit with.
-func TestAWindowlessLauncherBeforeTheRelaunchedWindowLeavesTheWindowsTheAppQuitWith(t *testing.T) {
+// expected: the launcher ends no window.
+func TestAWindowlessLauncherBeforeTheRelaunchedWindowLeavesTheAppsWindowsExpected(t *testing.T) {
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -324,9 +312,9 @@ func TestAWindowlessLauncherBeforeTheRelaunchedWindowLeavesTheWindowsTheAppQuitW
 	}
 }
 
-// Two windows an app quit with and two windows of its relaunch pair by size and
+// Two expected windows and two windows of the app's relaunch pair by size and
 // place: each fresh window binds to the record whose frame it has.
-func TestTwoWindowsAnAppQuitWithPairWithTheRelaunchsWindowsBySizeAndPlace(t *testing.T) {
+func TestTwoExpectedWindowsPairWithTheRelaunchsWindowsBySizeAndPlace(t *testing.T) {
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -345,10 +333,11 @@ func TestTwoWindowsAnAppQuitWithPairWithTheRelaunchsWindowsBySizeAndPlace(t *tes
 	}
 }
 
-// A lone window its app closed more than 2 s before quitting is not carried
-// over, with no later window end in between: its window after the relaunch
-// is a new window, adopted where it is.
-func TestALoneWindowClosedMoreThanTwoSecondsBeforeItsAppQuitIsNotCarriedOver(t *testing.T) {
+// A lone window its app closed 3 s before quitting is expected, as the last
+// one the app had open: its window after the relaunch binds to it and is
+// restored.
+func TestALoneWindowClosedBeforeItsAppQuitIsExpectedAsTheLastOneOpen(t *testing.T) {
+	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -358,10 +347,231 @@ func TestALoneWindowClosedMoreThanTwoSecondsBeforeItsAppQuitIsNotCarriedOver(t *
 	clock.advance(time.Second)
 	backOnS1(b, 21, layout.LiveWindow{ID: 12, Frame: bTwo})
 	ds, _ := reconcileOf(t, out, 12)
-	if got := boundTo(t, st, 12); got == recs[2] {
-		t.Fatalf("window 12 bound to window 2's record %d, closed 3 s before the quit; want a new window", got)
+	if got := boundTo(t, st, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", got, recs[2])
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Restore {
+		t.Fatalf("window 12: %v, want restored", ks)
+	}
+}
+
+// Windows that ended together some time before their app quit are expected:
+// Chrome's twelve ended 7.44 s before its process did. B's two windows, ended
+// 7.44 s before the quit, both bind after the relaunch.
+func TestWindowsThatClosedTogetherBeforeTheirAppQuitAreBoundWhenItStartsAgain(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b, out, recs := bLogin(t, st, clock,
+		layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo}, layout.LiveWindow{ID: 3, Title: "debug", Frame: bThree})
+	quitB(b, clock, 11, 7440*time.Millisecond, 2, 3)
+	clock.advance(3 * time.Second)
+	launchAt(b, clock, 21)
+	clock.advance(time.Second)
+	backOnS1(b, 21, layout.LiveWindow{ID: 12, Frame: bTwo}, layout.LiveWindow{ID: 13, Frame: bThree})
+	reconcileOf(t, out, 12)
+	if got := boundTo(t, st, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", got, recs[2])
+	}
+	if got := boundTo(t, st, 13); got != recs[3] {
+		t.Fatalf("window 13 bound to record %d, want window 3's record %d", got, recs[3])
+	}
+}
+
+// Windows ending in a chain, each within 2 s of the next, are all expected,
+// though the first ended 2.4 s before the last, as Chrome's did.
+func TestWindowsEndingInAChainAreAllExpected(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b, out, recs := bLogin(t, st, clock,
+		layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo}, layout.LiveWindow{ID: 3, Title: "debug", Frame: bThree}, layout.LiveWindow{ID: 4, Title: "notes", Frame: bFour})
+	b.Publish(current(testPicture()))
+	b.Publish(event.WindowDestroyed{Stamp: stampAt(clock, -2430*time.Millisecond), Window: 2})
+	b.Publish(event.WindowDestroyed{Stamp: stampAt(clock, -1230*time.Millisecond), Window: 3})
+	quitB(b, clock, 11, 30*time.Millisecond, 4)
+	clock.advance(3 * time.Second)
+	launchAt(b, clock, 21)
+	clock.advance(time.Second)
+	backOnS1(b, 21, layout.LiveWindow{ID: 12, Frame: bTwo}, layout.LiveWindow{ID: 13, Frame: bThree}, layout.LiveWindow{ID: 14, Frame: bFour})
+	reconcileOf(t, out, 12)
+	for wid, rec := range map[uint32]uint32{12: 2, 13: 3, 14: 4} {
+		if got := boundTo(t, st, wid); got != recs[rec] {
+			t.Errorf("window %d bound to record %d, want window %d's record %d", wid, got, rec, recs[rec])
+		}
+	}
+}
+
+// An app's last window, closed while the app ran on, is expected at the next
+// login, as VS Code's is: of B's two windows of one frame, 3 closed in the
+// morning and 2 two hours later, B running on without a window until it quit.
+// The login's one window at that frame binds to window 2's record.
+func TestAnAppsLastWindowClosedWhileTheAppRanOnIsBoundAtTheNextLogin(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b1, _, recs := bLogin(t, st, clock,
+		layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo}, layout.LiveWindow{ID: 3, Title: "debug", Frame: bTwo})
+	b1.Publish(current(withB(11, 200, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})))
+	b1.Publish(event.WindowDestroyed{Stamp: stampAt(clock, 0), Window: 3})
+	clock.advance(2 * time.Hour)
+	b1.Publish(current(testPicture()))
+	b1.Publish(event.WindowDestroyed{Stamp: stampAt(clock, 0), Window: 2})
+	clock.advance(2 * time.Hour)
+	b1.Publish(event.AppTerminated{Stamp: stampAt(clock, 0), RunningApp: running(appB, 11)})
+	time.Sleep(100 * time.Millisecond) // the model takes the ends before it stops
+	b1.Close()
+
+	day8 := day7.AddDate(0, 0, 1)
+	b, out := restartModelAt(t, st, 8, defaultConfig(), (&testClock{at: day8.Add(time.Minute)}).now)
+	b.Publish(current(launchedAt(withB(21, 100, layout.LiveWindow{ID: 12, Title: "host.local", Frame: bTwo}), day8.Add(30*time.Second))))
+	reconcileOf(t, out, 12)
+	if got := mustWindow(t, st, day8, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d, the last B had open", got, recs[2])
+	}
+}
+
+// An app relaunched while the agent was down gets its windows back: the
+// restarted agent finds B's process launched since and window 2's id gone.
+func TestAnAppRelaunchedWhileTheAgentWasDownGetsItsWindowsBack(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
+	b1.Close()
+
+	launch := clock.now().Add(time.Minute)
+	clock.advance(2 * time.Minute)
+	b, out := restartModelAt(t, st, 7, defaultConfig(), clock.now)
+	b.Publish(current(launchedAt(withB(21, 100, layout.LiveWindow{ID: 12, Title: "host.local", Frame: bTwo}), launch)))
+	ds, _ := reconcileOf(t, out, 12)
+	if got := boundTo(t, st, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", got, recs[2])
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Restore {
+		t.Fatalf("window 12: %v, want restored", ks)
+	}
+}
+
+// A window still awaited stays expected when the app's updater starts, shows
+// a window of its own, closes and the app starts again: window 2 binds after
+// the second launch.
+func TestAWindowStillAwaitedStaysExpectedThroughTheAppsUpdater(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
+	quitB(b, clock, 11, 30*time.Millisecond, 2)
+	clock.advance(3 * time.Second)
+	launchAt(b, clock, 21)
+	clock.advance(time.Second)
+	b.Publish(current(withB(21, 100, layout.LiveWindow{ID: 9, Title: "Updating B", Frame: bFour})))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 9})
+	reconcileOf(t, out, 9)
+	if got := mustWindow(t, st, day7, 9); got == recs[2] {
+		t.Fatalf("the updater's window bound to window 2's record %d, want a new window", got)
+	}
+	clock.advance(10 * time.Second)
+	quitB(b, clock, 21, 30*time.Millisecond, 9)
+	clock.advance(3 * time.Second)
+	launchAt(b, clock, 22)
+	clock.advance(time.Second)
+	backOnS1(b, 22, layout.LiveWindow{ID: 12, Frame: bTwo})
+	ds, _ := reconcileOf(t, out, 12)
+	if got := boundTo(t, st, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", got, recs[2])
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Restore {
+		t.Fatalf("window 12: %v, want restored", ks)
+	}
+}
+
+// After a crash or power loss no window's end was seen, and the windows still
+// open are expected at the next login: B closed window 2 an hour before the
+// crash, with windows 3, of the same frame, and 4 open. The login's window at
+// that frame binds to window 3's record, and the other to window 4's.
+func TestAfterACrashTheWindowsStillOpenAreExpected(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	three := layout.LiveWindow{ID: 3, Title: "debug", Frame: bTwo}
+	b1, out1, recs := bLogin(t, st, clock,
+		layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo}, three, layout.LiveWindow{ID: 4, Title: "notes", Frame: bFour})
+	b1.Publish(current(withB(11, 200, three, layout.LiveWindow{ID: 4, Title: "notes", Frame: bFour})))
+	b1.Publish(event.WindowDestroyed{Stamp: stampAt(clock, 0), Window: 2})
+	clock.advance(time.Hour)
+	b1.Publish(current(withB(11, 200, three, layout.LiveWindow{ID: 4, Title: "notes", Frame: bThree}))) // the user moves window 4
+	b1.Publish(WindowQuiet{Stamp: event.Now(), Window: 4})
+	reconcileOf(t, out1, 4)
+	b1.Close() // the Mac loses power
+
+	day8 := day7.AddDate(0, 0, 1)
+	b, out := restartModelAt(t, st, 8, defaultConfig(), (&testClock{at: day8.Add(time.Minute)}).now)
+	b.Publish(current(launchedAt(withB(21, 100,
+		layout.LiveWindow{ID: 12, Title: "host.local", Frame: bTwo}, layout.LiveWindow{ID: 14, Title: "host.local", Frame: bThree}), day8.Add(30*time.Second))))
+	reconcileOf(t, out, 12)
+	if got := mustWindow(t, st, day8, 12); got != recs[3] {
+		t.Errorf("window 12 bound to record %d, want window 3's record %d, open at the crash", got, recs[3])
+	}
+	if got := mustWindow(t, st, day8, 14); got != recs[4] {
+		t.Errorf("window 14 bound to record %d, want window 4's record %d", got, recs[4])
+	}
+}
+
+// A window stops being expected when it is bound: window 2, back as 12 and
+// then closed, is not expected again, so another window at its frame within
+// 5 minutes of the launch is a new window, adopted where it is.
+func TestAWindowBoundSinceTheLaunchIsNoLongerExpected(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
+	quitB(b, clock, 11, 30*time.Millisecond, 2)
+	clock.advance(3 * time.Second)
+	launchAt(b, clock, 21)
+	clock.advance(time.Second)
+	backOnS1(b, 21, layout.LiveWindow{ID: 12, Frame: bTwo})
+	reconcileOf(t, out, 12)
+	if got := boundTo(t, st, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", got, recs[2])
+	}
+	b.Publish(RestoreEnded{Stamp: event.Now()}) // window 12's restore ends; reconciliations wait on it
+	clock.advance(time.Minute)
+	b.Publish(current(testPicture()))
+	b.Publish(event.WindowDestroyed{Stamp: stampAt(clock, 0), Window: 12})
+	clock.advance(time.Minute)
+	backOnS1(b, 21, layout.LiveWindow{ID: 13, Frame: bTwo})
+	ds, _ := reconcileOf(t, out, 13)
+	if got := boundTo(t, st, 13); got == recs[2] {
+		t.Fatalf("window 13 bound to record %d, already back since the launch; want a new window", got)
 	}
 	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
-		t.Fatalf("window 12: %v, want adopted where it is", ks)
+		t.Fatalf("window 13: %v, want adopted where it is", ks)
+	}
+}
+
+// A launch while one of the app's windows is open brings none back: B closed
+// window 3 with window 2 still open, and a second process of B launches; a
+// window at window 3's frame is a new window, adopted where it is.
+func TestALaunchWhileAWindowOfTheAppIsOpenExpectsNone(t *testing.T) {
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	two := layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo}
+	b, out, recs := bLogin(t, st, clock, two, layout.LiveWindow{ID: 3, Title: "debug", Frame: bThree})
+	b.Publish(current(withB(11, 200, two)))
+	b.Publish(event.WindowDestroyed{Stamp: stampAt(clock, 0), Window: 3})
+	clock.advance(time.Minute)
+	launchAt(b, clock, 21)
+	clock.advance(time.Second)
+	p := withB(11, 200, two, layout.LiveWindow{ID: 13, Title: "host.local", Frame: bThree})
+	p.winSpace[13] = 100
+	b.Publish(current(p))
+	b.Publish(WindowQuiet{Stamp: event.Now(), Window: 13})
+	ds, _ := reconcileOf(t, out, 13)
+	if got := boundTo(t, st, 13); got == recs[3] {
+		t.Fatalf("window 13 bound to window 3's record %d, want a new window", got)
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
+		t.Fatalf("window 13: %v, want adopted where it is", ks)
 	}
 }

@@ -63,7 +63,7 @@ func TestBindLargeLoginIsFast(t *testing.T) {
 		live[uint32(900+i)] = true
 	}
 	start := time.Now()
-	Bind(fs, st, thisSession, true, live, DefaultParams())
+	Bind(fs, st, thisSession, live, DefaultParams())
 	if d := time.Since(start); d > time.Second {
 		t.Fatalf("Bind took %v, want under 1s", d)
 	}

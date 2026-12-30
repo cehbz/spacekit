@@ -87,6 +87,10 @@ type loginState struct {
 	compared map[arrangement.App]bool // apps whose hidden state a reconciliation of this login compared
 }
 
+// loginNewWindow is the new-window score of a fresh window scored as at the
+// login; any other gets the default.
+const loginNewWindow = -0.3
+
 // atLogin reports whether a fresh window of app a reconciled at now is scored
 // at the login's new-window score (DESIGN.md, Binding): in the login's first
 // reconciliation, and for an app with no window at it, within
@@ -659,7 +663,7 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login *l
 		return nil, nil, err
 	}
 	for i := range stored {
-		stored[i].QuitWith = quitWith[stored[i].Window]
+		stored[i].Expected = quitWith[stored[i].Window]
 	}
 	live := make(map[uint32]bool, len(m.pic.all))
 	for _, l := range m.pic.all {
@@ -673,8 +677,10 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login *l
 			other = append(other, s)
 		}
 	}
-	pairs := arrangement.Bind(atLogin, stored, session.Unix(), true, live, arrangement.DefaultParams())
-	maps.Copy(pairs, arrangement.Bind(other, stored, session.Unix(), false, live, arrangement.DefaultParams()))
+	atLoginParams := arrangement.DefaultParams()
+	atLoginParams.NewWindow = loginNewWindow
+	pairs := arrangement.Bind(atLogin, stored, session.Unix(), live, atLoginParams)
+	maps.Copy(pairs, arrangement.Bind(other, stored, session.Unix(), live, arrangement.DefaultParams()))
 	if len(pairs) == 0 {
 		return recorded, nil, nil
 	}

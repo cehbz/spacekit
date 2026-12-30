@@ -1,6 +1,7 @@
 package arrangement
 
 import (
+	"math"
 	"testing"
 
 	"github.com/cehbz/spacekit/internal/layout"
@@ -27,7 +28,7 @@ func elsewhere(win int64, title string) Stored {
 }
 
 func TestBindUnplacedCandidateOnTitle(t *testing.T) {
-	got := Bind([]Seen{fresh(900, "autobrr", full)}, []Stored{elsewhere(1, "autobrr")}, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "autobrr", full)}, []Stored{elsewhere(1, "autobrr")}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if got[900] != 1 {
 		t.Fatalf("got %v, want 900->1: a record from another arrangement binds on title", got)
 	}
@@ -39,7 +40,7 @@ func TestBindUnplacedCandidateNeverOnFrame(t *testing.T) {
 	tiny := layout.Rect{X: 0, Y: 0, W: 2, H: 2}
 	// A second fresh window of the app.
 	two := []Seen{fresh(900, "renamed", tiny), fresh(901, "other", odd)}
-	got := Bind(two, []Stored{elsewhere(1, "autobrr")}, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams())
+	got := Bind(two, []Stored{elsewhere(1, "autobrr")}, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams())
 	if len(got) != 0 {
 		t.Fatalf("got %v, want nothing: no placement here means no frame evidence", got)
 	}
@@ -47,7 +48,7 @@ func TestBindUnplacedCandidateNeverOnFrame(t *testing.T) {
 
 func TestBindUnplacedTwinsAreAmbiguous(t *testing.T) {
 	st := []Stored{elsewhere(1, "autobrr"), elsewhere(2, "autobrr")}
-	got := Bind([]Seen{fresh(900, "autobrr", full)}, st, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "autobrr", full)}, st, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if len(got) != 0 {
 		t.Fatalf("got %v, want nothing: two unplaced records with the title", got)
 	}
@@ -60,7 +61,7 @@ var (
 )
 
 func TestBindByTitle(t *testing.T) {
-	got := Bind([]Seen{fresh(900, "autobrr", full)}, []Stored{left(1, "autobrr", "S2", rightHalf), left(2, "Review", "S3", odd)}, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "autobrr", full)}, []Stored{left(1, "autobrr", "S2", rightHalf), left(2, "Review", "S3", odd)}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if len(got) != 1 || got[900] != 1 {
 		t.Fatalf("got %v, want 900->1", got)
 	}
@@ -69,7 +70,7 @@ func TestBindByTitle(t *testing.T) {
 func TestBindTitleBeatsSharedFrame(t *testing.T) {
 	// Both stored windows have the fresh window's frame; only one has its title.
 	st := []Stored{left(1, "autobrr", "S2", full), left(2, "Review", "S3", full)}
-	got := Bind([]Seen{fresh(900, "Review", full)}, st, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "Review", full)}, st, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if got[900] != 2 {
 		t.Fatalf("got %v, want 900->2", got)
 	}
@@ -77,7 +78,7 @@ func TestBindTitleBeatsSharedFrame(t *testing.T) {
 
 func TestBindByFrameWhenTheTitleChanged(t *testing.T) {
 	st := []Stored{left(1, "old title", "S5", odd), left(2, "Review", "S3", full)}
-	got := Bind([]Seen{fresh(900, "renamed tab", odd)}, st, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "renamed tab", odd)}, st, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if got[900] != 1 {
 		t.Fatalf("got %v, want 900->1", got)
 	}
@@ -86,7 +87,7 @@ func TestBindByFrameWhenTheTitleChanged(t *testing.T) {
 func TestBindNothingWithoutEvidence(t *testing.T) {
 	// Two fresh windows of the app.
 	two := []Seen{fresh(900, "brand new", odd), fresh(901, "also new", rightHalf)}
-	got := Bind(two, []Stored{left(1, "autobrr", "S2", full)}, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams())
+	got := Bind(two, []Stored{left(1, "autobrr", "S2", full)}, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams())
 	if len(got) != 0 {
 		t.Fatalf("no shared title or frame: got %v", got)
 	}
@@ -95,12 +96,12 @@ func TestBindNothingWithoutEvidence(t *testing.T) {
 func TestBindNothingWhenAmbiguous(t *testing.T) {
 	// Two untitled stored windows with the same frame: no telling which.
 	st := []Stored{left(1, "", "S2", odd), left(2, "", "S3", odd)}
-	if got := Bind([]Seen{fresh(900, "", odd)}, st, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind([]Seen{fresh(900, "", odd)}, st, thisSession, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("ambiguous stored windows: got %v", got)
 	}
 	// Two fresh windows with the title of one stored window.
 	two := []Seen{fresh(900, "New Tab", full), fresh(901, "New Tab", rightHalf)}
-	if got := Bind(two, []Stored{left(1, "New Tab", "S2", odd)}, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind(two, []Stored{left(1, "New Tab", "S2", odd)}, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("ambiguous fresh windows: got %v", got)
 	}
 }
@@ -109,7 +110,7 @@ func TestBindTitleAndFrameResolvesTwins(t *testing.T) {
 	// Same title twice; frames tell them apart.
 	st := []Stored{left(1, "New Tab", "S2", full), left(2, "New Tab", "S3", rightHalf)}
 	two := []Seen{fresh(900, "New Tab", rightHalf), fresh(901, "New Tab", full)}
-	got := Bind(two, st, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams())
+	got := Bind(two, st, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams())
 	if got[900] != 2 || got[901] != 1 {
 		t.Fatalf("got %v, want 900->2 901->1", got)
 	}
@@ -119,7 +120,7 @@ func TestBindSkipsLiveAndOtherApps(t *testing.T) {
 	liveOne := left(1, "autobrr", "S2", full) // still listed under its id
 	other := left(3, "autobrr", "S2", full)
 	other.App = App{Bundle: "com.apple.Safari", Name: "Safari"}
-	got := Bind([]Seen{fresh(900, "autobrr", full)}, []Stored{liveOne, other}, thisSession, false, map[uint32]bool{900: true, 1: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "autobrr", full)}, []Stored{liveOne, other}, thisSession, map[uint32]bool{900: true, 1: true}, DefaultParams())
 	if len(got) != 0 {
 		t.Fatalf("got %v, want none", got)
 	}
@@ -129,7 +130,7 @@ func TestBindInTheSameProcess(t *testing.T) {
 	// The app rebuilt its window without restarting: the record whose id
 	// left the list is a candidate.
 	rebuilt := left(16, "WhatsApp", "S2", full)
-	got := Bind([]Seen{fresh(24389, "WhatsApp", rightHalf)}, []Stored{rebuilt}, thisSession, false, map[uint32]bool{24389: true}, DefaultParams())
+	got := Bind([]Seen{fresh(24389, "WhatsApp", rightHalf)}, []Stored{rebuilt}, thisSession, map[uint32]bool{24389: true}, DefaultParams())
 	if got[24389] != 16 {
 		t.Fatalf("got %v, want 24389->16", got)
 	}
@@ -137,7 +138,7 @@ func TestBindInTheSameProcess(t *testing.T) {
 
 func TestBindNothingBetweenTwoDeadTwins(t *testing.T) {
 	st := []Stored{left(1, "WhatsApp", "S2", full), left(2, "WhatsApp", "S3", rightHalf)}
-	if got := Bind([]Seen{fresh(900, "WhatsApp", odd)}, st, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind([]Seen{fresh(900, "WhatsApp", odd)}, st, thisSession, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("two dead records with the title: got %v", got)
 	}
 }
@@ -147,7 +148,7 @@ func TestBindAcrossLoginSessions(t *testing.T) {
 	prev.Session = thisSession - 86400 // an earlier login session; its id says nothing about this one
 	never := Stored{Window: 2, Bundle: "com.google.Chrome", Name: "Google Chrome", Title: "Review", Placement: Placement{Space: "S5", Frame: rightHalf}, Placed: true}
 	two := []Seen{fresh(900, "autobrr", full), fresh(901, "Review", rightHalf)}
-	got := Bind(two, []Stored{prev, never}, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams())
+	got := Bind(two, []Stored{prev, never}, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams())
 	if got[900] != 1 || got[901] != 2 {
 		t.Fatalf("got %v, want 900->1 901->2", got)
 	}
@@ -156,35 +157,35 @@ func TestBindAcrossLoginSessions(t *testing.T) {
 func TestBindEachStoredWindowOnce(t *testing.T) {
 	st := []Stored{left(1, "autobrr", "S2", full)}
 	two := []Seen{fresh(900, "autobrr", full), fresh(901, "other", full)}
-	got := Bind(two, st, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams())
+	got := Bind(two, st, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams())
 	if len(got) != 1 || got[900] != 1 {
 		t.Fatalf("title and frame beats frame alone: got %v, want only 900->1", got)
 	}
 }
 
 func TestBindTitleIgnoresCountPrefix(t *testing.T) {
-	got := Bind([]Seen{fresh(900, "(3) Facebook", oddMoved)}, []Stored{left(1, "(1) Facebook", "S2", odd)}, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "(3) Facebook", oddMoved)}, []Stored{left(1, "(1) Facebook", "S2", odd)}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if got[900] != 1 {
 		t.Fatalf("got %v, want 900->1: titles differ only in the unread count", got)
 	}
 }
 
 func TestBindTitleIgnoresInfixedCount(t *testing.T) {
-	got := Bind([]Seen{fresh(900, "Inbox (34) - x", oddMoved)}, []Stored{left(1, "Inbox (2) - x", "S2", odd)}, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "Inbox (34) - x", oddMoved)}, []Stored{left(1, "Inbox (2) - x", "S2", odd)}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if got[900] != 1 {
 		t.Fatalf("got %v, want 900->1: titles differ only in the infixed count", got)
 	}
 }
 
 func TestBindTitleIgnoresDroppedPairCount(t *testing.T) {
-	got := Bind([]Seen{fresh(900, "Home | Example", oddMoved)}, []Stored{left(1, "(6/0) Home | Example", "S2", odd)}, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "Home | Example", oddMoved)}, []Stored{left(1, "(6/0) Home | Example", "S2", odd)}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if got[900] != 1 {
 		t.Fatalf("got %v, want 900->1: the stored title had a count the fresh one dropped", got)
 	}
 }
 
 func TestBindTitleIgnoresTrailingCount(t *testing.T) {
-	got := Bind([]Seen{fresh(900, "Signal (1)", oddMoved)}, []Stored{left(1, "Signal", "S2", odd)}, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "Signal (1)", oddMoved)}, []Stored{left(1, "Signal", "S2", odd)}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if got[900] != 1 {
 		t.Fatalf("got %v, want 900->1: titles differ only in the trailing count", got)
 	}
@@ -197,7 +198,7 @@ func TestBindCountRuleKeepsOtherText(t *testing.T) {
 		{"(3)", "(1)"},                      // nothing left to compare
 	} {
 		// A second fresh window of the app.
-		got := Bind([]Seen{fresh(900, c.fresh, full), fresh(901, "other", rightHalf)}, []Stored{left(1, c.stored, "S2", odd)}, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams())
+		got := Bind([]Seen{fresh(900, c.fresh, full), fresh(901, "other", rightHalf)}, []Stored{left(1, c.stored, "S2", odd)}, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams())
 		if len(got) != 0 {
 			t.Fatalf("%q vs %q: got %v, want nothing", c.fresh, c.stored, got)
 		}
@@ -211,12 +212,12 @@ func TestBindFullscreenOffersNoFrameEvidence(t *testing.T) {
 		Placement: FullscreenOn("D1"), Placed: true, Session: thisSession - 86400, Binding: 1}}
 	renamed := Seen{Binding: 900, Bundle: "com.google.Chrome", Name: "Google Chrome", PID: 5, Title: "renamed", Placement: FullscreenOn("D1")}
 	other := fresh(901, "other", odd) // a second fresh window of the app
-	if got := Bind([]Seen{renamed, other}, stored, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind([]Seen{renamed, other}, stored, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: fullscreen windows offer no frame evidence", got)
 	}
 	same := renamed
 	same.Title = "autobrr"
-	if got := Bind([]Seen{same}, stored, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); got[900] != 1 {
+	if got := Bind([]Seen{same}, stored, thisSession, map[uint32]bool{900: true}, DefaultParams()); got[900] != 1 {
 		t.Fatalf("got %v, want 900->1 on title", got)
 	}
 }
@@ -226,7 +227,7 @@ func TestBindFullscreenOffersNoFrameEvidence(t *testing.T) {
 // window.
 func TestBindFrameBeatsTitle(t *testing.T) {
 	st := []Stored{left(165, "Example Mail", "S1", odd), left(371, "Follow The Money - Example Mail", "S5", full)}
-	got := Bind([]Seen{fresh(900, "Example Mail", full)}, st, thisSession, false, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fresh(900, "Example Mail", full)}, st, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if got[900] != 371 {
 		t.Fatalf("got %v, want 900->371: the frame, not the loading title", got)
 	}
@@ -242,7 +243,7 @@ func TestBindAmbiguityAtAStrongerLevelBlocksWeakerOnes(t *testing.T) {
 	twinB.Session = thisSession - 2*86400
 	other := left(3, "Unrelated", "S4", rightHalf)
 	other.Session = thisSession - 86400
-	if got := Bind([]Seen{fresh(900, "PocketSmith", odd)}, []Stored{twinA, twinB, other}, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind([]Seen{fresh(900, "PocketSmith", odd)}, []Stored{twinA, twinB, other}, thisSession, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: the twins are ambiguous and the later record is weaker evidence", got)
 	}
 }
@@ -369,16 +370,17 @@ func bundled(s Stored, bundle, app string) Stored {
 // name or untitled, binds to the record whose target is its size on another
 // space, not to the 587x462 record that holds the host name.
 func TestBindKnownMistakeITermFollowsSizeNotTheHostnameTitle(t *testing.T) {
+	pending(t)
 	hostname := bundled(Stored{Window: 375, Title: "host.local",
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 570, Y: 461, W: 587, H: 462}}, Placed: true,
 		Session: thisSession - 2*86400, Binding: 70, Missed: 1}, "com.googlecode.iterm2", "iTerm2")
 	display := bundled(Stored{Window: 28, Title: "spacekit — -zsh",
 		Placement: Placement{Space: "S3", Frame: layout.Rect{X: 0, Y: 30, W: 2560, H: 1410}}, Placed: true,
-		Session: thisSession - 86400, Binding: 71}, "com.googlecode.iterm2", "iTerm2")
+		Session: thisSession - 86400, Binding: 71, Expected: true}, "com.googlecode.iterm2", "iTerm2")
 	for _, title := range []string{"host.local", ""} {
 		f := Seen{Binding: 900, Bundle: "com.googlecode.iterm2", Name: "iTerm2", PID: 5, Title: title,
 			Placement: Placement{Space: "S1", Frame: layout.Rect{X: 0, Y: 30, W: 2560, H: 1375}}}
-		got := Bind([]Seen{f}, []Stored{hostname, display}, thisSession, true, map[uint32]bool{900: true}, DefaultParams())
+		got := Bind([]Seen{f}, []Stored{hostname, display}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 		if len(got) != 1 || got[900] != 28 {
 			t.Fatalf("title %q: got %v, want 900->28, the record of its size", title, got)
 		}
@@ -389,15 +391,16 @@ func TestBindKnownMistakeITermFollowsSizeNotTheHostnameTitle(t *testing.T) {
 // record 382, whose target is that size elsewhere, not to record 1, the chats
 // window, though both were last bound in the same login session.
 func TestBindKnownMistakeLINELoginWindowFollowsItsSize(t *testing.T) {
+	pending(t)
 	line := func(win int64, title string, f layout.Rect, wid uint32) Stored {
 		return bundled(Stored{Window: win, Title: title, Placement: Placement{Space: "S2", Frame: f}, Placed: true,
-			Session: thisSession - 86400, Binding: wid}, "jp.naver.line.mac", "LINE")
+			Session: thisSession - 86400, Binding: wid, Expected: true}, "jp.naver.line.mac", "LINE")
 	}
 	login := line(382, "", layout.Rect{X: 588, Y: 341, W: 604, H: 421}, 117)
 	chats := line(1, "LINE", layout.Rect{X: 588, Y: 341, W: 1280, H: 705}, 118)
 	f := Seen{Binding: 900, Bundle: "jp.naver.line.mac", Name: "LINE", PID: 7,
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 1021, Y: 540, W: 604, H: 421}}}
-	got := Bind([]Seen{f}, []Stored{chats, login}, thisSession, true, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{f}, []Stored{chats, login}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if len(got) != 1 || got[900] != 382 {
 		t.Fatalf("got %v, want 900->382, the login window's record", got)
 	}
@@ -411,13 +414,14 @@ func TestBindKnownMistakeGmailFollowsFrameNotTheLoadingTitle(t *testing.T) {
 	gmail := left(371, "Inbox (3) - Gmail", "S1", layout.Rect{X: 0, Y: 30, W: 1280, H: 1410})
 	popup := left(165, "Example Mail", "S1", layout.Rect{X: 239, Y: 361, W: 800, H: 726})
 	gmail.Session, popup.Session = thisSession-86400, thisSession-86400
+	gmail.Expected, popup.Expected = true, true
 	for _, f := range []layout.Rect{
 		{X: 0, Y: 30, W: 1280, H: 1410},
 		{X: 0, Y: 30, W: 1280, H: 1404}, // a few points off: outside the in-place band
 	} {
 		fr := fresh(900, "Example Mail", f)
 		fr.Space = "S1"
-		got := Bind([]Seen{fr}, []Stored{popup, gmail}, thisSession, true, map[uint32]bool{900: true}, DefaultParams())
+		got := Bind([]Seen{fr}, []Stored{popup, gmail}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 		if len(got) != 1 || got[900] != 371 {
 			t.Fatalf("fresh at %v: got %v, want 900->371, the Gmail record", f, got)
 		}
@@ -427,10 +431,11 @@ func TestBindKnownMistakeGmailFollowsFrameNotTheLoadingTitle(t *testing.T) {
 // At an Air-only login an app's only fresh window, untitled, binds to its
 // only candidate, which has no target in this arrangement.
 func TestBindAirOnlyLoginBindsTheOnlyCandidateWithNoTargetHere(t *testing.T) {
-	dell := bundled(Stored{Window: 16, Title: "WhatsApp", Session: thisSession - 86400, Binding: 16}, "net.whatsapp.WhatsApp", "WhatsApp")
+	pending(t)
+	dell := bundled(Stored{Window: 16, Title: "WhatsApp", Session: thisSession - 86400, Binding: 16, Expected: true}, "net.whatsapp.WhatsApp", "WhatsApp")
 	f := Seen{Binding: 900, Bundle: "net.whatsapp.WhatsApp", Name: "WhatsApp", PID: 9,
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 200, Y: 120, W: 1000, H: 700}}}
-	got := Bind([]Seen{f}, []Stored{dell}, thisSession, true, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{f}, []Stored{dell}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if len(got) != 1 || got[900] != 16 {
 		t.Fatalf("got %v, want 900->16", got)
 	}
@@ -440,13 +445,14 @@ func TestBindAirOnlyLoginBindsTheOnlyCandidateWithNoTargetHere(t *testing.T) {
 // placed far from it, rather than to a stale record with its title and no
 // target here.
 func TestBindAirOnlyLoginPrefersTheRecordPlacedHereOverAStaleOne(t *testing.T) {
+	pending(t)
 	here := left(1, "autobrr", "S1", layout.Rect{X: 700, Y: 400, W: 700, H: 500})
-	here.Session = thisSession - 86400
+	here.Session, here.Expected = thisSession-86400, true
 	stale := elsewhere(2, "autobrr")
 	stale.Session, stale.Missed = thisSession-4*86400, 3
 	fr := fresh(900, "autobrr", layout.Rect{X: 0, Y: 30, W: 1470, H: 923})
 	fr.Space = "S1"
-	got := Bind([]Seen{fr}, []Stored{stale, here}, thisSession, true, map[uint32]bool{900: true}, DefaultParams())
+	got := Bind([]Seen{fr}, []Stored{stale, here}, thisSession, map[uint32]bool{900: true}, DefaultParams())
 	if len(got) != 1 || got[900] != 1 {
 		t.Fatalf("got %v, want 900->1, the record placed here", got)
 	}
@@ -459,7 +465,7 @@ func TestBindUsesEachRecordOnce(t *testing.T) {
 	st := []Stored{left(1, "", "S5", odd), left(2, "", "S5", rightHalf)}
 	for _, off := range []float64{0, 10} {
 		two := []Seen{fresh(900, "", at(odd, off, off, 0, 0)), fresh(901, "", at(rightHalf, -off, 0, 0, 0))}
-		got := Bind(two, st, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams())
+		got := Bind(two, st, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams())
 		if len(got) != 2 || got[900] != 1 || got[901] != 2 {
 			t.Fatalf("%v pts off: got %v, want 900->1 901->2", off, got)
 		}
@@ -471,7 +477,7 @@ func TestBindUsesEachRecordOnce(t *testing.T) {
 func TestBindTwinsStayNew(t *testing.T) {
 	st := []Stored{left(1, "New Tab", "S2", odd), left(2, "New Tab", "S2", odd)}
 	two := []Seen{fresh(900, "New Tab", odd), fresh(901, "New Tab", odd)}
-	if got := Bind(two, st, thisSession, false, map[uint32]bool{900: true, 901: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind(two, st, thisSession, map[uint32]bool{900: true, 901: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: twins", got)
 	}
 }
@@ -488,7 +494,7 @@ func TestBindMoreFreshWindowsThanCandidatesBindsTheBestSupported(t *testing.T) {
 		{"near frame", left(1, "", "S5", odd), fresh(900, "", at(odd, 8, 8, 0, 0))},
 	} {
 		three := []Seen{c.best, fresh(901, "", rightHalf), fresh(902, "New Tab", full)}
-		got := Bind(three, []Stored{c.record}, thisSession, false, map[uint32]bool{900: true, 901: true, 902: true}, DefaultParams())
+		got := Bind(three, []Stored{c.record}, thisSession, map[uint32]bool{900: true, 901: true, 902: true}, DefaultParams())
 		if len(got) != 1 || got[900] != 1 {
 			t.Fatalf("%s: got %v, want only 900->1", c.name, got)
 		}
@@ -499,53 +505,56 @@ func TestBindNeverAcrossApps(t *testing.T) {
 	chrome := left(1, "autobrr", "S5", odd)
 	safari := fresh(900, "autobrr", odd)
 	safari.App = App{Bundle: "com.apple.Safari", Name: "Safari"}
-	if got := Bind([]Seen{safari}, []Stored{chrome}, thisSession, true, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind([]Seen{safari}, []Stored{chrome}, thisSession, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: the record is another app's", got)
 	}
 }
 
 func TestBindLiveRecordIsNotACandidate(t *testing.T) {
 	open := left(1, "autobrr", "S5", odd) // bound in this login session and still listed
-	if got := Bind([]Seen{fresh(900, "autobrr", odd)}, []Stored{open}, thisSession, false, map[uint32]bool{900: true, 1: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind([]Seen{fresh(900, "autobrr", odd)}, []Stored{open}, thisSession, map[uint32]bool{900: true, 1: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: the record's window is live", got)
 	}
 }
 
 // At an Air-only login, where no record of the app has a target here, an
-// untitled fresh window and the record last bound in the previous login are
-// one pairing whose advantage over a new window is exactly the margin (recency
-// for no logins missed against the login's new-window score), and it binds
-// beside a second fresh window that binds on its title to a record that
+// untitled fresh window and the expected record last bound in the previous
+// login are one pairing whose advantage over a new window is exactly the
+// margin (recency for no logins missed and the return ratio against the
+// new-window score), and it binds
+// beside a second fresh window that binds on its title to an expected record that
 // missed a login, whose title two older records also hold.
 func TestBindPairingThatBeatsANewWindowByExactlyTheMarginBindsBesideASecondFreshWindow(t *testing.T) {
+	pending(t)
 	p := DefaultParams()
-	if p.Recency[0]-p.NewLogin != p.Margin {
-		t.Fatalf("fixture: recency %v against new-window %v is not the margin %v", p.Recency[0], p.NewLogin, p.Margin)
+	if d := p.Recency[0] + p.Return - p.NewWindow; math.Abs(d-p.Margin) > 1e-9 {
+		t.Fatalf("recency %v and return %v against new-window %v come to %v, want the margin %v", p.Recency[0], p.Return, p.NewWindow, d, p.Margin)
 	}
 	last := elsewhere(1, "Review")
 	titled := elsewhere(2, "autobrr")
 	titled.Session, titled.Missed = thisSession-2*86400, 1
+	last.Expected, titled.Expected = true, true
 	older := []Stored{elsewhere(3, "autobrr"), elsewhere(4, "autobrr")}
 	older[0].Session, older[0].Missed = thisSession-10*86400, 3
 	older[1].Session, older[1].Missed = thisSession-12*86400, 3
 	st := append([]Stored{last, titled}, older...)
 	two := []Seen{fresh(900, "", odd), fresh(901, "autobrr", full)}
-	got := Bind(two, st, thisSession, true, map[uint32]bool{900: true, 901: true}, p)
+	got := Bind(two, st, thisSession, map[uint32]bool{900: true, 901: true}, p)
 	if len(got) != 2 || got[900] != 1 || got[901] != 2 {
 		t.Fatalf("got %v, want 900->1 (advantage exactly the margin) and 901->2 (its title)", got)
 	}
 }
 
-// A window its app quit with gains the carry-over ratio within 5 minutes of
-// the app's relaunch: a fresh window at its frame on another space with another title,
-// which is a new window against an ordinary record, binds to it.
-func TestBindAWindowItsAppQuitWithGainsTheCarryOverRatio(t *testing.T) {
+// A window expected back gains the return ratio: a fresh window at its frame
+// on another space with another title, which is a new window against an
+// ordinary record, binds to it.
+func TestBindAnExpectedWindowGainsTheReturnRatio(t *testing.T) {
 	rec := left(1, "old title", "S2", odd)
-	if got := Bind([]Seen{fresh(900, "renamed tab", odd)}, []Stored{rec}, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
+	if got := Bind([]Seen{fresh(900, "renamed tab", odd)}, []Stored{rec}, thisSession, map[uint32]bool{900: true}, DefaultParams()); len(got) != 0 {
 		t.Fatalf("got %v, want nothing: frame and recency alone fall short of the margin", got)
 	}
-	rec.QuitWith = true
-	if got := Bind([]Seen{fresh(900, "renamed tab", odd)}, []Stored{rec}, thisSession, false, map[uint32]bool{900: true}, DefaultParams()); got[900] != 1 {
-		t.Fatalf("got %v, want 900->1: a window its app quit with gains the carry-over ratio", got)
+	rec.Expected = true
+	if got := Bind([]Seen{fresh(900, "renamed tab", odd)}, []Stored{rec}, thisSession, map[uint32]bool{900: true}, DefaultParams()); got[900] != 1 {
+		t.Fatalf("got %v, want 900->1: an expected window gains the return ratio", got)
 	}
 }

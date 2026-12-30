@@ -19,7 +19,7 @@ type Stored struct {
 	Session  int64  // login session (start, unix seconds) of its latest binding; 0 if it has none
 	Binding  uint32 // window-server id in that login session
 	Missed   int    // logins since its latest binding in which its app had a bound window
-	QuitWith bool   // one of the windows its app quit with, scored within 5 minutes of the app's relaunch
+	Expected bool   // expected back since its app's latest launch (DESIGN.md, App)
 }
 
 // Curve is a piecewise-linear log-likelihood ratio over a distance in
@@ -38,9 +38,8 @@ type Params struct {
 	NoTarget  float64   // the candidate has no target in the arrangement being reconciled
 	Title     float64   // the same title, scaled by how few of the app's stored windows hold it
 	Recency   []float64 // per Missed count, the last for any higher
-	NewLogin  float64   // a fresh window is a new window, in a login's first reconciliation
-	NewOther  float64   // a fresh window is a new window, in any other reconciliation
-	CarryOver float64   // the candidate is one of the windows its app quit with, within 5 minutes of the app's relaunch
+	NewWindow float64   // a fresh window is a new window
+	Return    float64   // the candidate is expected back since its app's latest launch
 	Margin    float64   // a pairing is kept when the best pairing beats the best without it by this much
 }
 
@@ -58,9 +57,8 @@ func DefaultParams() Params {
 		NoTarget:  -4,
 		Title:     4,
 		Recency:   []float64{0.7, -1, -1.5, -3.6},
-		NewLogin:  -0.3,
-		NewOther:  2.5,
-		CarryOver: 1.5,
+		NewWindow: 2.5,
+		Return:    1.5,
 		Margin:    1,
 	}
 }
@@ -93,8 +91,7 @@ const positionWithin = 40
 // the ratio for no target here, scaled by how many of the app's windows have
 // one; none when either window is fullscreen), title (unread counts removed,
 // weighted by its rarity among all, the app's stored windows), recency, and
-// the carry-over ratio for one of the windows its app quit with, within 5
-// minutes of its relaunch.
+// the return ratio for a window expected back.
 func Score(f Seen, c Stored, all []Stored, p Params) float64 {
 	s := 0.0
 	switch {
@@ -133,8 +130,8 @@ func Score(f Seen, c Stored, all []Stored, p Params) float64 {
 	if n := len(p.Recency); n > 0 {
 		s += p.Recency[min(c.Missed, n-1)]
 	}
-	if c.QuitWith {
-		s += p.CarryOver
+	if c.Expected {
+		s += p.Return
 	}
 	return s
 }
@@ -144,18 +141,13 @@ func Score(f Seen, c Stored, all []Stored, p Params) float64 {
 // this login session (session, its start in unix seconds) is live, since the
 // window server reuses ids across logins. Per app, the fresh windows and the
 // candidates are paired one to one to maximize the summed Score, with "new
-// window" open to every fresh window at p.NewLogin in a login's first reconciliation
-// (login) and p.NewOther otherwise; a pairing is kept only when the best
-// pairing beats the best pairing without it by p.Margin, which weighs both the
-// fresh window's alternatives and the record's other suitors. Each is an
-// assignment problem: solved once for the best pairing and once more per
-// paired record with that pairing closed. The result maps a fresh window's id
-// to the stored window.
-func Bind(fresh []Seen, stored []Stored, session int64, login bool, live map[uint32]bool, p Params) map[uint32]int64 {
-	newScore := p.NewOther
-	if login {
-		newScore = p.NewLogin
-	}
+// window" open to every fresh window at p.NewWindow; a pairing is kept only
+// when the best pairing beats the best pairing without it by p.Margin, which
+// weighs both the fresh window's alternatives and the record's other suitors.
+// Each is an assignment problem: solved once for the best pairing and once
+// more per paired record with that pairing closed. The result maps a fresh
+// window's id to the stored window.
+func Bind(fresh []Seen, stored []Stored, session int64, live map[uint32]bool, p Params) map[uint32]int64 {
 	byApp := map[string][]Stored{}
 	for _, o := range stored {
 		k := o.App.key()
@@ -176,7 +168,7 @@ func Bind(fresh []Seen, stored []Stored, session int64, login bool, live map[uin
 			}
 		}
 		// score[i]: fresh window i against each candidate, then against one
-		// new-window column per fresh window, all at newScore. A pairing that
+		// new-window column per fresh window, all at p.NewWindow. A pairing that
 		// does not beat new-window is closed: it is never in the best pairing,
 		// since a new-window column is always open to that fresh window.
 		cols := len(cands) + len(fs)
@@ -185,12 +177,12 @@ func Bind(fresh []Seen, stored []Stored, session int64, login bool, live map[uin
 			row := make([]float64, cols)
 			for j, c := range cands {
 				row[j] = math.Inf(-1)
-				if s := Score(f, c, all, p); s > newScore {
+				if s := Score(f, c, all, p); s > p.NewWindow {
 					row[j] = s
 				}
 			}
 			for j := len(cands); j < cols; j++ {
-				row[j] = newScore
+				row[j] = p.NewWindow
 			}
 			score[i] = row
 		}
