@@ -370,7 +370,6 @@ func bundled(s Stored, bundle, app string) Stored {
 // name or untitled, binds to the record whose target is its size on another
 // space, not to the 587x462 record that holds the host name.
 func TestBindKnownMistakeITermFollowsSizeNotTheHostnameTitle(t *testing.T) {
-	pending(t)
 	hostname := bundled(Stored{Window: 375, Title: "host.local",
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 570, Y: 461, W: 587, H: 462}}, Placed: true,
 		Session: thisSession - 2*86400, Binding: 70, Missed: 1}, "com.googlecode.iterm2", "iTerm2")
@@ -391,7 +390,6 @@ func TestBindKnownMistakeITermFollowsSizeNotTheHostnameTitle(t *testing.T) {
 // record 382, whose target is that size elsewhere, not to record 1, the chats
 // window, though both were last bound in the same login session.
 func TestBindKnownMistakeLINELoginWindowFollowsItsSize(t *testing.T) {
-	pending(t)
 	line := func(win int64, title string, f layout.Rect, wid uint32) Stored {
 		return bundled(Stored{Window: win, Title: title, Placement: Placement{Space: "S2", Frame: f}, Placed: true,
 			Session: thisSession - 86400, Binding: wid, Expected: true}, "jp.naver.line.mac", "LINE")
@@ -431,7 +429,6 @@ func TestBindKnownMistakeGmailFollowsFrameNotTheLoadingTitle(t *testing.T) {
 // At an Air-only login an app's only fresh window, untitled, binds to its
 // only candidate, which has no target in this arrangement.
 func TestBindAirOnlyLoginBindsTheOnlyCandidateWithNoTargetHere(t *testing.T) {
-	pending(t)
 	dell := bundled(Stored{Window: 16, Title: "WhatsApp", Session: thisSession - 86400, Binding: 16, Expected: true}, "net.whatsapp.WhatsApp", "WhatsApp")
 	f := Seen{Binding: 900, Bundle: "net.whatsapp.WhatsApp", Name: "WhatsApp", PID: 9,
 		Placement: Placement{Space: "S1", Frame: layout.Rect{X: 200, Y: 120, W: 1000, H: 700}}}
@@ -445,7 +442,6 @@ func TestBindAirOnlyLoginBindsTheOnlyCandidateWithNoTargetHere(t *testing.T) {
 // placed far from it, rather than to a stale record with its title and no
 // target here.
 func TestBindAirOnlyLoginPrefersTheRecordPlacedHereOverAStaleOne(t *testing.T) {
-	pending(t)
 	here := left(1, "autobrr", "S1", layout.Rect{X: 700, Y: 400, W: 700, H: 500})
 	here.Session, here.Expected = thisSession-86400, true
 	stale := elsewhere(2, "autobrr")
@@ -525,7 +521,6 @@ func TestBindLiveRecordIsNotACandidate(t *testing.T) {
 // beside a second fresh window that binds on its title to an expected record that
 // missed a login, whose title two older records also hold.
 func TestBindPairingThatBeatsANewWindowByExactlyTheMarginBindsBesideASecondFreshWindow(t *testing.T) {
-	pending(t)
 	p := DefaultParams()
 	if d := p.Recency[0] + p.Return - p.NewWindow; math.Abs(d-p.Margin) > 1e-9 {
 		t.Fatalf("recency %v and return %v against new-window %v come to %v, want the margin %v", p.Recency[0], p.Return, p.NewWindow, d, p.Margin)

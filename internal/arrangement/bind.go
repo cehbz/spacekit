@@ -58,7 +58,7 @@ func DefaultParams() Params {
 		Title:     4,
 		Recency:   []float64{0.7, -1, -1.5, -3.6},
 		NewWindow: 2.5,
-		Return:    1.5,
+		Return:    2.8,
 		Margin:    1,
 	}
 }
