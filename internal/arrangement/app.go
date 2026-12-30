@@ -22,6 +22,15 @@ type RunningApp struct {
 	Launched time.Time // when the process started, as macOS reports it
 }
 
+// LaunchTime is a running app's Launched from the unix milliseconds the macOS
+// bridges give, zero when macOS has no launch date for it (0).
+func LaunchTime(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
 // AppSeen is a running app with its hidden state, as Current holds it.
 type AppSeen struct {
 	RunningApp

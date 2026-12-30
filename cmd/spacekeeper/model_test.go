@@ -1972,7 +1972,6 @@ func TestModelNewWindowOfAnAppPresentAtTheLoginIsNewWithinFiveMinutes(t *testing
 // restart and two minutes after the login's first reconciliation, is bound to
 // its record and restored.
 func TestModelAfterAnAgentRestartSoonAfterLoginAWindowOfAnAppAbsentAtTheLoginIsBound(t *testing.T) {
-	pending(t)
 	st := recordedTwo(t)
 	clock := &testClock{at: time.Date(2026, 11, 8, 7, 1, 0, 0, time.UTC)}
 	b1, _ := withoutB(t, st, clock)
@@ -1998,7 +1997,6 @@ func TestModelAfterAnAgentRestartSoonAfterLoginAWindowOfAnAppAbsentAtTheLoginIsB
 // and window 2 back as 12 two minutes later, at its frame on another space
 // with a loading title, is bound to its record and restored home.
 func TestModelMainWindowArrivingAfterTheAppsSplashAtALoginIsBoundAndRestored(t *testing.T) {
-	pending(t)
 	st := recordedTwo(t)
 	day := func(d int) time.Time { return time.Date(2026, 11, d, 7, 0, 0, 0, time.UTC) }
 	splash := func(p *snapshot) *snapshot {

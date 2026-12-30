@@ -206,7 +206,6 @@ func TestAWindowIsNotExpectedMoreThanFiveMinutesAfterTheLaunch(t *testing.T) {
 // 4.5 minutes, and the other window, back 5.5 minutes after the first launch
 // and 1 after the second, binds to its record too.
 func TestALaterLaunchRestartsTheFiveMinutes(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -243,7 +242,6 @@ func TestALaterLaunchRestartsTheFiveMinutes(t *testing.T) {
 // had open, however long after the login: B, launched six minutes after the
 // login's first reconciliation, gets window 2 back.
 func TestAnAppsFirstLaunchInANewLoginExpectsTheWindowsItLastHadOpen(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -342,7 +340,6 @@ func TestTwoExpectedWindowsPairWithTheRelaunchsWindowsBySizeAndPlace(t *testing.
 // one the app had open: its window after the relaunch binds to it and is
 // restored.
 func TestALoneWindowClosedBeforeItsAppQuitIsExpectedAsTheLastOneOpen(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -364,7 +361,6 @@ func TestALoneWindowClosedBeforeItsAppQuitIsExpectedAsTheLastOneOpen(t *testing.
 // Chrome's twelve ended 7.44 s before its process did. B's two windows, ended
 // 7.44 s before the quit, both bind after the relaunch.
 func TestWindowsThatClosedTogetherBeforeTheirAppQuitAreBoundWhenItStartsAgain(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -386,7 +382,6 @@ func TestWindowsThatClosedTogetherBeforeTheirAppQuitAreBoundWhenItStartsAgain(t 
 // Windows ending in a chain, each within 2 s of the next, are all expected,
 // though the first ended 2.4 s before the last, as Chrome's did.
 func TestWindowsEndingInAChainAreAllExpected(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock,
@@ -412,7 +407,6 @@ func TestWindowsEndingInAChainAreAllExpected(t *testing.T) {
 // morning and 2 two hours later, B running on without a window until it quit.
 // The login's one window at that frame binds to window 2's record.
 func TestAnAppsLastWindowClosedWhileTheAppRanOnIsBoundAtTheNextLogin(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock,
@@ -438,7 +432,6 @@ func TestAnAppsLastWindowClosedWhileTheAppRanOnIsBoundAtTheNextLogin(t *testing.
 // An app relaunched while the agent was down gets its windows back: the
 // restarted agent finds B's process launched since and window 2's id gone.
 func TestAnAppRelaunchedWhileTheAgentWasDownGetsItsWindowsBack(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -461,7 +454,6 @@ func TestAnAppRelaunchedWhileTheAgentWasDownGetsItsWindowsBack(t *testing.T) {
 // a window of its own, closes and the app starts again: window 2 binds after
 // the second launch.
 func TestAWindowStillAwaitedStaysExpectedThroughTheAppsUpdater(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -495,7 +487,6 @@ func TestAWindowStillAwaitedStaysExpectedThroughTheAppsUpdater(t *testing.T) {
 // crash, with windows 3, of the same frame, and 4 open. The login's window at
 // that frame binds to window 3's record, and the other to window 4's.
 func TestAfterACrashTheWindowsStillOpenAreExpected(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	three := layout.LiveWindow{ID: 3, Title: "debug", Frame: bTwo}
@@ -526,7 +517,6 @@ func TestAfterACrashTheWindowsStillOpenAreExpected(t *testing.T) {
 // then closed, is not expected again, so another window at its frame within
 // 5 minutes of the launch is a new window, adopted where it is.
 func TestAWindowBoundSinceTheLaunchIsNoLongerExpected(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b, out, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
@@ -603,7 +593,6 @@ func TestAWindowIsStillExpectedWhenTheLoginsFirstReconciliationComesLate(t *test
 // B's two windows only 3 returned on day 8, so on day 9 a window at window
 // 2's frame is a new window, adopted where it is.
 func TestAWindowThatDidNotComeBackAtOneLoginIsNotExpectedAtTheNext(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock,
@@ -645,7 +634,6 @@ func TestAWindowThatDidNotComeBackAtOneLoginIsNotExpectedAtTheNext(t *testing.T)
 // closed while the agent was down, and B's launch is reported before the
 // agent's first reconciliation.
 func TestAnAppLaunchedAsTheAgentStartsGetsItsWindowsBack(t *testing.T) {
-	pending(t)
 	st := tempStore(t)
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})

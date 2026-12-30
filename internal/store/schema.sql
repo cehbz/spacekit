@@ -18,11 +18,13 @@ CREATE TABLE space (
   PRIMARY KEY (arrangement_id, key)
 );
 
--- An app, by bundle id or, when it has none, by name.
+-- An app, by bundle id or, when it has none, by name; launched is its latest
+-- launch (unix ms), NULL while none is known.
 CREATE TABLE app (
-  id     INTEGER PRIMARY KEY,
-  bundle TEXT NOT NULL,
-  name   TEXT NOT NULL
+  id       INTEGER PRIMARY KEY,
+  bundle   TEXT NOT NULL,
+  name     TEXT NOT NULL,
+  launched INTEGER
 );
 CREATE UNIQUE INDEX app_key ON app(CASE WHEN bundle <> '' THEN 'b:' || bundle ELSE 'o:' || name END);
 
@@ -53,12 +55,14 @@ CREATE TABLE window (
 );
 CREATE INDEX window_app ON window(app_id);
 
--- The window-server id a window has in one login session (its start, unix
--- seconds).
+-- One appearance of a window: the window-server id it has in one login session
+-- (its start, unix seconds), and when that id ended (unix ms), NULL while it is
+-- open and when no end was seen.
 CREATE TABLE binding (
   window_id INTEGER NOT NULL REFERENCES window(id),
   session   INTEGER NOT NULL,
   wid       INTEGER NOT NULL,
+  ended     INTEGER,
   PRIMARY KEY (session, wid)
 );
 
@@ -133,19 +137,7 @@ CREATE TABLE app_event (
   kind      TEXT    NOT NULL
 );
 
--- An app's last quit that ended windows (DESIGN.md, App): its login session
--- (start, unix seconds), its termination (unix ms), and its relaunch, the
--- app's first launch after it in the session (unix ms; NULL until then).
-CREATE TABLE app_quit (
-  app_id     INTEGER PRIMARY KEY REFERENCES app(id),
-  session    INTEGER NOT NULL,
-  at         INTEGER NOT NULL,
-  relaunched INTEGER
-);
-
--- The windows an app quit with.
-CREATE TABLE quit_window (
-  app_id    INTEGER NOT NULL REFERENCES app_quit(app_id),
-  window_id INTEGER NOT NULL REFERENCES window(id),
-  PRIMARY KEY (app_id, window_id)
+-- The windows expected back from their app's latest launch (DESIGN.md, App).
+CREATE TABLE expected_window (
+  window_id INTEGER PRIMARY KEY REFERENCES window(id)
 );

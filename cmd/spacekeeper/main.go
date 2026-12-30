@@ -365,7 +365,7 @@ func readAll() (*snapshot, error) {
 	}
 	s.apps = make(map[int]arrangement.AppSeen, len(apps))
 	for _, a := range apps {
-		s.apps[a.PID] = arrangement.AppSeen{RunningApp: arrangement.RunningApp{App: arrangement.App{Bundle: a.Bundle, Name: a.Name}, PID: a.PID}, Hidden: a.Hidden}
+		s.apps[a.PID] = arrangement.AppSeen{RunningApp: arrangement.RunningApp{App: arrangement.App{Bundle: a.Bundle, Name: a.Name}, PID: a.PID, Launched: arrangement.LaunchTime(a.Launched)}, Hidden: a.Hidden}
 	}
 	return s, nil
 }
@@ -432,6 +432,15 @@ func (s *snapshot) lists(wid uint32) bool {
 		}
 	}
 	return false
+}
+
+// listed is the ids of the windows on the whole window list.
+func (s *snapshot) listed() map[uint32]bool {
+	ids := make(map[uint32]bool, len(s.all))
+	for _, a := range s.all {
+		ids[a.ID] = true
+	}
+	return ids
 }
 
 // settledTitle is the window's settled title, "" while none is.

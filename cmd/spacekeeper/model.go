@@ -45,10 +45,11 @@ import (
 // app's launch is a change to its app's hidden state at the app's first
 // comparison after it, which waits for the app's window. An app's failed
 // restore is reported at the first comparison after the restore ends, and
-// left as it is at any other. An app's termination records the windows it quit
-// with, those whose bindings ended in the 2 s before, and its next launch in the
-// login session is its relaunch; a fresh window within 5 minutes of a relaunch
-// is scored with the carry-over ratio against the windows its app quit with
+// left as it is at any other.
+//
+// A window's destroy event ends its binding. An app's launch, from its
+// notification or found in Current, makes the windows it last had open
+// expected, and a fresh window is scored with the return ratio against them
 // (DESIGN.md, App, Binding).
 type model struct {
 	b              *bus.Bus
@@ -68,36 +69,22 @@ type model struct {
 	displaySettled time.Time
 	grace          time.Duration   // after displays settle, window changes are the display change's
 	lastRestore    map[uint32]bool // the windows of the restore that ended last
-	ended          []endedWindow   // window-server ids ended within quitGap of the latest, for an app's termination
 	restoreEnded   time.Time
 	restoreGrace   time.Duration // after a restore ends, its windows' changes are the restore's
 	started        bool
+	began          time.Time             // when this agent began
+	endsTaken      bool                  // the ends missed before this agent began are recorded
 	logins         map[int64]*loginState // what this process knows of each login session
 }
 
 // loginState is what the model knows of a login session: when its first
 // reconciliation ran, zero when another run of the agent took it, whether that
 // reconciliation has yet to complete, so that a retry after a failure is still
-// the login's first, and the apps with a window at it, which a restarted agent
-// does not know.
+// the login's first, and the apps compared.
 type loginState struct {
 	first    time.Time
 	pending  bool
-	present  map[arrangement.App]bool
 	compared map[arrangement.App]bool // apps whose hidden state a reconciliation of this login compared
-}
-
-// loginNewWindow is the new-window score of a fresh window scored as at the
-// login; any other gets the default.
-const loginNewWindow = -0.3
-
-// atLogin reports whether a fresh window of app a reconciled at now is scored
-// at the login's new-window score (DESIGN.md, Binding): in the login's first
-// reconciliation, and for an app with no window at it, within
-// store.PresentWithin of it. An agent restarted within the login has no first
-// reconciliation's time, so every app gets the other score.
-func (l *loginState) atLogin(a arrangement.App, now time.Time) bool {
-	return l.pending || (!l.first.IsZero() && now.Sub(l.first) <= store.PresentWithin && !l.present[a])
 }
 
 // appAtLogin reports whether a comparison of app a's hidden state at now is
@@ -135,48 +122,51 @@ func (p *pendingReconcile) addApps(apps map[int]bool) {
 	}
 }
 
-// quitGap is how long before an app's termination a window's end counts
-// toward the app's quit: macOS ends an app's windows just before it reports
-// the app's end (DESIGN.md, App).
-const quitGap = 2 * time.Second
-
-// endedWindow is a window-server id's end, from its destroy event.
-type endedWindow struct {
-	wid uint32
-	at  time.Time
-}
-
 // newModel subscribes at once.
 func newModel(b *bus.Bus, st *store.Store, cfg config) *model {
-	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, restoreGrace: restoreGrace,
+	return &model{b: b, st: st, cfg: cfg, session: loginTime, now: time.Now, grace: displayGrace, restoreGrace: restoreGrace, began: time.Now(),
 		logins: map[int64]*loginState{}, launched: map[int]bool{}, launchedHeld: map[int]bool{}, restoredApps: map[int]bool{},
 		sub: b.Subscribe("model", CurrentChanged{}, WindowQuiet{}, DisplayQuiet{}, DisplayBurstBegan{}, RestoreEnded{}, Tick{},
-			AppChanged{}, event.AppLaunched{}, event.WindowDestroyed{}, event.AppTerminated{},
+			AppChanged{}, event.AppLaunched{}, event.WindowDestroyed{},
 			event.SessionLocked{}, event.SessionUnlocked{}, event.ScreensSlept{}, event.ScreensWoke{},
 			event.SystemSleeping{}, event.SystemWoke{}, event.PoweringOff{})}
 }
 
-// quit records the windows an app quit with (DESIGN.md, App): the
-// window-server ids that ended within quitGap before its running app
-// terminated, bound in this login session to windows of the app.
-func (m *model) quit(e event.AppTerminated) {
-	var wids []uint32
-	for _, w := range m.ended {
-		if !w.at.Before(e.At.Add(-quitGap)) && !w.at.After(e.At) {
-			wids = append(wids, w.wid)
+// launch records a running app's launch, which sets its app's expected
+// windows (DESIGN.md, App). A process macOS has no launch date for brings none.
+func (m *model) launch(a arrangement.RunningApp) error {
+	if a.Launched.IsZero() {
+		return nil
+	}
+	if err := m.st.Launch(a.App, m.session(), a.Launched); err != nil {
+		return fmt.Errorf("%s (pid %d) launched: %w", a.Name, a.PID, err)
+	}
+	return nil
+}
+
+// takeEndsAndLaunches ends the bindings whose ids are no longer listed, then
+// takes the launches of the running apps Current holds, both before a fresh
+// window is bound. An end missed while this agent runs is dated now; one missed
+// before it began is dated when anything was last recorded before then
+// (DESIGN.md, Binding).
+func (m *model) takeEndsAndLaunches(session, now time.Time) error {
+	at := now
+	if !m.endsTaken {
+		var err error
+		if at, err = m.st.LastRecorded(m.began); err != nil {
+			return fmt.Errorf("last recorded: %w", err)
 		}
 	}
-	if len(wids) == 0 {
-		return
+	if err := m.st.EndUnlisted(session, m.pic.listed(), at); err != nil {
+		return fmt.Errorf("ending bindings: %w", err)
 	}
-	n, err := m.st.RecordQuit(e.App, m.session(), e.At, wids)
-	if err != nil {
-		failures.fail(failf("%s (pid %d) quit: %v", e.Name, e.PID, err))
-		return
+	m.endsTaken = true
+	for _, a := range m.pic.apps {
+		if err := m.launch(a.RunningApp); err != nil {
+			return err
+		}
 	}
-	if n > 0 {
-		log.Printf("%s (pid %d) quit with %d window(s)", e.Name, e.PID, n)
-	}
+	return nil
 }
 
 func (m *model) run(ctx context.Context) {
@@ -214,19 +204,18 @@ func (m *model) handle(e event.Event) {
 		if m.hold.locked || m.hold.asleep || m.hold.poweringOff {
 			m.launchedHeld[e.PID] = true
 		}
-		if err := m.st.Relaunched(e.App, m.session(), e.At); err != nil {
-			failures.fail(failf("%s (pid %d) launched: relaunch: %v", e.Name, e.PID, err))
-		}
-	case event.WindowDestroyed:
-		keep := m.ended[:0]
-		for _, w := range m.ended {
-			if !w.at.Before(e.At.Add(-quitGap)) {
-				keep = append(keep, w)
+		// Until the ends missed before this agent began are recorded, a window
+		// that closed unseen would count as open at the launch; the first
+		// reconciliation takes such a launch from Current.
+		if m.endsTaken {
+			if err := m.launch(e.RunningApp); err != nil {
+				failures.fail(failf("%v", err))
 			}
 		}
-		m.ended = append(keep, endedWindow{e.Window, e.At})
-	case event.AppTerminated:
-		m.quit(e)
+	case event.WindowDestroyed:
+		if err := m.st.End(m.session(), e.Window, e.At); err != nil {
+			failures.fail(failf("window %d ended: %v", e.Window, err))
+		}
 	case DisplayQuiet:
 		m.hold.display = false
 		m.displaySettled = time.Now()
@@ -419,6 +408,10 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 		fail(err)
 		return
 	}
+	if err := m.takeEndsAndLaunches(session, now); err != nil {
+		fail(err)
+		return
+	}
 	if all, err = m.managedOnly(all); err != nil {
 		fail(err)
 		return
@@ -439,7 +432,7 @@ func (m *model) reconcile(cause string, only []uint32, apps map[int]bool, system
 	}
 	// Binding weighs every unclaimed window, so a rival outside a narrowed
 	// reconciliation still makes the evidence ambiguous.
-	recorded, bound, err := m.rebind(arr, session, now, cause, login, recorded, all)
+	recorded, bound, err := m.rebind(arr, session, now, cause, recorded, all)
 	if err != nil {
 		fail(err)
 		return
@@ -632,15 +625,11 @@ func (m *model) orderable(d arrangement.Decision, resolved map[string]uint64) bo
 }
 
 // rebind binds every seen window no record of this login session claims to the
-// record it recreates, if the evidence is unambiguous. login is what the model
-// knows of the login session, which sets each fresh window's new-window score:
-// the fresh windows scored as at the login and the rest are bound apart, which
-// pairs them as one call would, since binding pairs each app's windows on their
-// own. It returns the records and the bindings it made; the caller treats those
-// windows' changes as the system's. A record is a candidate once its id is
-// absent from the whole window list. A record its app quit with, within 5
-// minutes of the app's relaunch, gains the carry-over ratio.
-func (m *model) rebind(arr int64, session, now time.Time, cause string, login *loginState, recorded []arrangement.Recorded, seen []arrangement.Seen) ([]arrangement.Recorded, map[uint32]bool, error) {
+// record it recreates, if the evidence is unambiguous. It returns the records
+// and the bindings it made; the caller treats those windows' changes as
+// the system's. A record is a candidate once its id is absent from the whole
+// window list. One of an app's expected windows gains the return ratio.
+func (m *model) rebind(arr int64, session, now time.Time, cause string, recorded []arrangement.Recorded, seen []arrangement.Seen) ([]arrangement.Recorded, map[uint32]bool, error) {
 	claimed := make(map[uint32]bool, len(recorded))
 	for _, r := range recorded {
 		claimed[r.Binding] = true
@@ -658,29 +647,14 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login *l
 	if err != nil {
 		return nil, nil, err
 	}
-	quitWith, err := m.st.QuitWithRelaunchedSince(session, now.Add(-store.PresentWithin))
+	expected, err := m.st.Expected(session, now)
 	if err != nil {
 		return nil, nil, err
 	}
 	for i := range stored {
-		stored[i].Expected = quitWith[stored[i].Window]
+		stored[i].Expected = expected[stored[i].Window]
 	}
-	live := make(map[uint32]bool, len(m.pic.all))
-	for _, l := range m.pic.all {
-		live[l.ID] = true
-	}
-	var atLogin, other []arrangement.Seen
-	for _, s := range fresh {
-		if login.atLogin(s.App, now) {
-			atLogin = append(atLogin, s)
-		} else {
-			other = append(other, s)
-		}
-	}
-	atLoginParams := arrangement.DefaultParams()
-	atLoginParams.NewWindow = loginNewWindow
-	pairs := arrangement.Bind(atLogin, stored, session.Unix(), live, atLoginParams)
-	maps.Copy(pairs, arrangement.Bind(other, stored, session.Unix(), live, arrangement.DefaultParams()))
+	pairs := arrangement.Bind(fresh, stored, session.Unix(), m.pic.listed(), arrangement.DefaultParams())
 	if len(pairs) == 0 {
 		return recorded, nil, nil
 	}
@@ -711,11 +685,10 @@ func (m *model) rebind(arr int64, session, now time.Time, cause string, login *l
 // recordLogin records the apps present at the login session: those with a
 // window seen by a reconciliation within store.PresentWithin of the login's
 // first reconciliation (DESIGN.md, App). It returns what the model knows of the
-// login, holding the apps with a window at its first reconciliation. An agent
-// restart within a login finds what the first run recorded, so it is not a
-// login, and records nothing for it, not knowing when the login's first
-// reconciliation ran. A store error leaves the login undetermined, for the next
-// reconciliation to try again, and the login's first reconciliation stays
+// login. An agent restart within a login finds what the first run recorded, so
+// it is not a login, and records nothing for it, not knowing when the login's
+// first reconciliation ran. A store error leaves the login undetermined, for the
+// next reconciliation to try again, and the login's first reconciliation stays
 // pending until a reconciliation of the login completes.
 func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (*loginState, error) {
 	l, known := m.logins[session.Unix()]
@@ -737,9 +710,6 @@ func (m *model) recordLogin(session, now time.Time, all []arrangement.Seen) (*lo
 				present[s.App] = true
 				apps = append(apps, s.App)
 			}
-		}
-		if l.pending {
-			l.present = present
 		}
 		if within {
 			if err := m.st.RecordLogin(session, apps); err != nil {

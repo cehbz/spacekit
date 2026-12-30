@@ -2,8 +2,8 @@
 #import <AppKit/AppKit.h>
 
 // The running apps that may own windows, those whose activation policy is
-// not prohibited, each with its pid, bundle id, name and hidden state, as an
-// XML plist; NULL when it cannot be encoded. Public AppKit API.
+// not prohibited, each with its pid, bundle id, name, hidden state and launch
+// date (unix milliseconds, 0 when macOS has none), as an XML plist; NULL when it cannot be encoded. Public AppKit API.
 CFDataRef sk_running_apps(void) {
 	@autoreleasepool {
 		NSMutableArray *out = [NSMutableArray array];
@@ -14,6 +14,7 @@ CFDataRef sk_running_apps(void) {
 				@"bundle": a.bundleIdentifier ?: @"",
 				@"name": a.localizedName ?: @"",
 				@"hidden": @(a.hidden),
+				@"launched": @(llround(a.launchDate.timeIntervalSince1970 * 1000)),
 			}];
 		}
 		return CFPropertyListCreateData(NULL, (__bridge CFTypeRef)out, kCFPropertyListXMLFormat_v1_0, 0, NULL);

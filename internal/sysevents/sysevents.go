@@ -162,8 +162,8 @@ func syseventsEmit(kind C.int, display C.uint32_t, flags C.uint32_t, window C.ui
 }
 
 //export syseventsEmitApp
-func syseventsEmitApp(kind C.int, pid C.int, bundle *C.char, name *C.char) {
-	emitApp(int(kind), arrangement.RunningApp{Bundle: C.GoString(bundle), Name: C.GoString(name), PID: int(pid)})
+func syseventsEmitApp(kind C.int, pid C.int, bundle *C.char, name *C.char, launched C.int64_t) {
+	emitApp(int(kind), arrangement.RunningApp{Bundle: C.GoString(bundle), Name: C.GoString(name), PID: int(pid), Launched: arrangement.LaunchTime(int64(launched))})
 }
 
 // emitApp hands the sink the event for an app notification's kind and the

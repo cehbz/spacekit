@@ -7,7 +7,7 @@
 #include <string.h>
 
 extern void syseventsEmit(int kind, uint32_t display, uint32_t flags, uint32_t window, uint64_t space);
-extern void syseventsEmitApp(int kind, int pid, char *bundle, char *name);
+extern void syseventsEmitApp(int kind, int pid, char *bundle, char *name, int64_t launched);
 extern void syseventsMainCall(uintptr_t handle);
 
 // Must match kindNames in sysevents.go.
@@ -66,7 +66,9 @@ static void observeApp(NSNotificationName name, int kind) {
 		if (kind == kAppTerminated) unwatchTitles(a.processIdentifier);
 		const char *bundle = a.bundleIdentifier ? a.bundleIdentifier.UTF8String : "";
 		const char *name = a.localizedName ? a.localizedName.UTF8String : "";
-		syseventsEmitApp(kind, a.processIdentifier, (char *)bundle, (char *)name);
+		// Unix milliseconds, as sk_running_apps gives it; 0 with no launch date.
+		int64_t launched = llround(a.launchDate.timeIntervalSince1970 * 1000);
+		syseventsEmitApp(kind, a.processIdentifier, (char *)bundle, (char *)name, launched);
 	}];
 }
 
@@ -199,7 +201,7 @@ static NSMutableDictionary<NSNumber *, id> *titleObservers;
 
 // titleChanged reports that a title of the app's changed, not which.
 static void titleChanged(AXObserverRef o, AXUIElementRef el, CFStringRef name, void *ctx) {
-	syseventsEmitApp(kAppTitleChanged, (int)(intptr_t)ctx, "", "");
+	syseventsEmitApp(kAppTitleChanged, (int)(intptr_t)ctx, "", "", 0);
 }
 
 // Watches a running app's title changes: 0, or the AXError that refused it.

@@ -443,12 +443,13 @@ func WindowTitles(wids []uint32) (map[uint32]string, error) {
 }
 
 // RunningApp is one process of an app as NSWorkspace lists it, with its
-// hidden state.
+// hidden state and its launch date in unix milliseconds, 0 when macOS has none.
 type RunningApp struct {
-	PID    int    `plist:"pid"`
-	Bundle string `plist:"bundle"`
-	Name   string `plist:"name"`
-	Hidden bool   `plist:"hidden"`
+	PID      int    `plist:"pid"`
+	Bundle   string `plist:"bundle"`
+	Name     string `plist:"name"`
+	Hidden   bool   `plist:"hidden"`
+	Launched int64  `plist:"launched"`
 }
 
 // RunningApps lists the running apps that may own windows: every one whose

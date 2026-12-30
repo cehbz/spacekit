@@ -5,10 +5,12 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	_ "embed"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -209,6 +211,16 @@ var migrations = []string{
 	ALTER TABLE dirty ADD COLUMN left_y REAL;
 	ALTER TABLE dirty ADD COLUMN left_w REAL;
 	ALTER TABLE dirty ADD COLUMN left_h REAL`,
+	// 16: when each binding ended, each app's latest launch and the windows
+	// expected back from it (DESIGN.md, Binding, App), in place of the windows
+	// an app quit with.
+	`ALTER TABLE binding ADD COLUMN ended INTEGER;
+	ALTER TABLE app ADD COLUMN launched INTEGER;
+	CREATE TABLE expected_window (
+	  window_id INTEGER PRIMARY KEY REFERENCES window(id)
+	);
+	DROP TABLE quit_window;
+	DROP TABLE app_quit`,
 }
 
 func migrate(db *sql.DB, v int) error {
@@ -687,84 +699,231 @@ func (s *Store) RecordLogin(session time.Time, apps []arrangement.App) error {
 	return tx.Commit()
 }
 
-// RecordQuit records the windows app a quit with (DESIGN.md, App): of the
-// window-server ids that ended just before its running app terminated at at,
-// those bound in session to a window of the app. They replace the app's
-// earlier quit; ids bound to none of its windows change nothing. It returns
-// how many windows the app quit with.
-func (s *Store) RecordQuit(a arrangement.App, session, at time.Time, ended []uint32) (int, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	var app int64
-	var wins []int64
-	for _, wid := range ended {
-		var win, id int64
-		err := tx.QueryRow(`SELECT b.window_id, w.app_id FROM binding b
-			JOIN window w ON w.id = b.window_id JOIN app ON app.id = w.app_id
-			WHERE b.session = ?3 AND b.wid = ?4 AND app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`,
-			a.Bundle, a.Name, session.Unix(), wid).Scan(&win, &id)
-		if err == sql.ErrNoRows {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		app, wins = id, append(wins, win)
-	}
-	if len(wins) == 0 {
-		return 0, nil
-	}
-	if _, err := tx.Exec(`DELETE FROM quit_window WHERE app_id = ?`, app); err != nil {
-		return 0, err
-	}
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO app_quit(app_id, session, at, relaunched) VALUES (?, ?, ?, NULL)`,
-		app, session.Unix(), at.UnixMilli()); err != nil {
-		return 0, err
-	}
-	for _, win := range wins {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO quit_window(app_id, window_id) VALUES (?, ?)`, app, win); err != nil {
-			return 0, err
-		}
-	}
-	return len(wins), tx.Commit()
-}
-
-// Relaunched records a launch of app a at at as its relaunch when it is the
-// app's first launch after its quit in the same login session (DESIGN.md,
-// App); any other launch changes nothing.
-func (s *Store) Relaunched(a arrangement.App, session, at time.Time) error {
-	_, err := s.db.Exec(`UPDATE app_quit SET relaunched = ?3
-		WHERE relaunched IS NULL AND session = ?4 AND at <= ?3
-		  AND app_id IN (SELECT id FROM app WHERE bundle = ?1 AND (?1 <> '' OR name = ?2))`,
-		a.Bundle, a.Name, at.UnixMilli(), session.Unix())
+// End records that window-server id wid's binding in session ended at at. An
+// end already recorded stands, and an id bound to no window changes nothing.
+func (s *Store) End(session time.Time, wid uint32, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE binding SET ended = ? WHERE session = ? AND wid = ? AND ended IS NULL`,
+		at.UnixMilli(), session.Unix(), wid)
 	return err
 }
 
-// QuitWithRelaunchedSince is the windows their apps quit with, for the apps
-// relaunched in session at or after since.
-func (s *Store) QuitWithRelaunchedSince(session, since time.Time) (map[int64]bool, error) {
-	rows, err := s.db.Query(`SELECT q.window_id FROM quit_window q JOIN app_quit a ON a.app_id = q.app_id
-		WHERE a.session = ? AND a.relaunched >= ?`, session.Unix(), since.UnixMilli())
+// EndUnlisted ends at at each open binding of session whose id is not listed.
+func (s *Store) EndUnlisted(session time.Time, listed map[uint32]bool, at time.Time) error {
+	rows, err := s.db.Query(`SELECT wid FROM binding WHERE session = ? AND ended IS NULL`, session.Unix())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var gone []uint32
+	for rows.Next() {
+		var wid uint32
+		if err := rows.Scan(&wid); err != nil {
+			return err
+		}
+		if !listed[wid] {
+			gone = append(gone, wid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close() // the store has one connection
+	for _, wid := range gone {
+		if err := s.End(session, wid, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rowQuerier is the store's database or a transaction on it.
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// lastRecorded is when anything was last recorded at or after from and before
+// until: a change, an event of the stream or a binding's end, all in unix ms,
+// 0 for none.
+func lastRecorded(q rowQuerier, from, until int64) (int64, error) {
+	var at int64
+	err := q.QueryRow(`SELECT MAX(
+		COALESCE((SELECT MAX(at) FROM change WHERE at >= ?1 AND at < ?2), 0),
+		COALESCE((SELECT MAX(at) FROM stream WHERE at >= ?1 AND at < ?2), 0),
+		COALESCE((SELECT MAX(ended) FROM binding WHERE ended >= ?1 AND ended < ?2), 0))`, from, until).Scan(&at)
+	return at, err
+}
+
+// LastRecorded is when anything was last recorded before before.
+func (s *Store) LastRecorded(before time.Time) (time.Time, error) {
+	at, err := lastRecorded(s.db, 0, before.UnixMilli())
+	return time.UnixMilli(at), err
+}
+
+// Launch records a launch of app a at at, in session, and makes the windows it
+// last had open expected (DESIGN.md, App). A launch no later than the latest
+// recorded, or of an app with no record, changes nothing. Windows still
+// expected from the launch before stay so; none are added when one of the
+// app's windows was open at at.
+func (s *Store) Launch(a arrangement.App, session, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var app, before int64
+	err = tx.QueryRow(`SELECT id, COALESCE(launched, 0) FROM app
+		WHERE bundle = ?1 AND (?1 <> '' OR name = ?2)`, a.Bundle, a.Name).Scan(&app, &before)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ms := at.UnixMilli()
+	if ms <= before {
+		return nil
+	}
+	until, err := expectedUntil(tx, before, session.Unix(), ms)
+	if err != nil {
+		return err
+	}
+	if ms > until {
+		if _, err := tx.Exec(`DELETE FROM expected_window
+			WHERE window_id IN (SELECT id FROM window WHERE app_id = ?)`, app); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE app SET launched = ? WHERE id = ?`, ms, app); err != nil {
+		return err
+	}
+	wins, err := lastOpen(tx, app, session.Unix(), ms)
+	if err != nil {
+		return err
+	}
+	for _, win := range wins {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO expected_window(window_id) VALUES (?)`, win); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// expectedUntil is when an app launched at launched (unix ms) stops expecting
+// windows: PresentWithin after the launch, or after the first change recorded
+// in the launch's login session if that is later, now standing for that change
+// while there is none. session is the present login session, which may have no
+// binding yet.
+func expectedUntil(q rowQuerier, launched, session, now int64) (int64, error) {
+	var first int64
+	err := q.QueryRow(`SELECT COALESCE((SELECT MIN(at) FROM change WHERE at >= 1000 * l.session), ?3)
+		FROM (SELECT MAX(session) AS session FROM (SELECT session FROM binding UNION ALL SELECT ?2)
+		      WHERE 1000 * session <= ?1) l
+		WHERE l.session IS NOT NULL`, launched, session, now).Scan(&first)
+	if err != nil && err != sql.ErrNoRows {
+		return 0, err
+	}
+	return max(launched, first) + PresentWithin.Milliseconds(), nil
+}
+
+// endGap is the most time between one window's end and the next's for the two
+// to count as open together (DESIGN.md, App).
+const endGap = 2 * time.Second
+
+// lastOpen is the windows app last had open before a launch at launched (unix
+// ms) in session: the last to end and each that ended within endGap of the
+// next, by their latest bindings; none when one was open at the launch. A
+// binding of an earlier session not seen to end ended when anything was last
+// recorded in that session.
+func lastOpen(tx *sql.Tx, app, session, launched int64) ([]int64, error) {
+	rows, err := tx.Query(`SELECT b.window_id, b.session, COALESCE(b.ended, 0),
+		  COALESCE((SELECT MIN(n.session) FROM binding n WHERE n.session > b.session), ?2)
+		FROM binding b JOIN window w ON w.id = b.window_id
+		WHERE w.app_id = ?1 AND b.rowid = (SELECT MAX(rowid) FROM binding WHERE window_id = w.id)`, app, session)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[int64]bool{}
+	type binding struct{ win, session, ended, next int64 }
+	var bs []binding
 	for rows.Next() {
-		var win int64
-		if err := rows.Scan(&win); err != nil {
+		var b binding
+		if err := rows.Scan(&b.win, &b.session, &b.ended, &b.next); err != nil {
 			return nil, err
 		}
-		out[win] = true
+		bs = append(bs, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()                // the transaction has one connection
+	unseen := map[int64]int64{} // earlier session → when anything was last recorded in it
+	for i := range bs {
+		b := &bs[i]
+		if b.ended == 0 {
+			if b.session == session {
+				return nil, nil
+			}
+			at, ok := unseen[b.session]
+			if !ok {
+				if at, err = lastRecorded(tx, 1000*b.session, 1000*b.next); err != nil {
+					return nil, err
+				}
+				unseen[b.session] = at
+			}
+			b.ended = at
+		}
+		if b.ended > launched {
+			return nil, nil
+		}
+	}
+	slices.SortFunc(bs, func(a, b binding) int { return cmp.Compare(b.ended, a.ended) })
+	var wins []int64
+	for i, b := range bs {
+		if i > 0 && bs[i-1].ended-b.ended > endGap.Milliseconds() {
+			break
+		}
+		wins = append(wins, b.win)
+	}
+	return wins, nil
+}
+
+// Expected is the windows expected at now in session (DESIGN.md, App).
+func (s *Store) Expected(session, now time.Time) (map[int64]bool, error) {
+	rows, err := s.db.Query(`SELECT e.window_id, a.launched FROM expected_window e
+		JOIN window w ON w.id = e.window_id JOIN app a ON a.id = w.app_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	launched := map[int64]int64{}
+	for rows.Next() {
+		var win, at int64
+		if err := rows.Scan(&win, &at); err != nil {
+			return nil, err
+		}
+		launched[win] = at
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // the store has one connection
+	out := map[int64]bool{}
+	for win, at := range launched {
+		until, err := expectedUntil(s.db, at, session.Unix(), now.UnixMilli())
+		if err != nil {
+			return nil, err
+		}
+		if now.UnixMilli() <= until {
+			out[win] = true
+		}
+	}
+	return out, nil
 }
 
 // PresentWithin is how long after a login's first reconciliation a window still
-// makes its app present at the login (DESIGN.md, App).
+// makes its app present at the login, and how long after an app's launch, or
+// after the login's first reconciliation if that is later, its windows stay
+// expected (DESIGN.md, App).
 const PresentWithin = 5 * time.Minute
 
 // FirstReconcileOfLogin reports whether nothing has been recorded for a login
@@ -813,7 +972,8 @@ func (s *Store) AppRecords() ([]AppCount, error) {
 }
 
 // DeleteAppRecords deletes an app's window records with their dirty marks,
-// events, placements, bindings and quits, and reports how many windows it deleted.
+// events, placements, bindings and expectations, and reports how many windows it
+// deleted.
 func (s *Store) DeleteAppRecords(a arrangement.App) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -823,7 +983,7 @@ func (s *Store) DeleteAppRecords(a arrangement.App) (int, error) {
 	wins := `SELECT w.id FROM window w JOIN app ON app.id = w.app_id
 		WHERE app.bundle = ?1 AND (?1 <> '' OR app.name = ?2)`
 	for _, q := range []string{
-		`DELETE FROM quit_window WHERE window_id IN (` + wins + `)`,
+		`DELETE FROM expected_window WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM dirty WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM event WHERE window_id IN (` + wins + `)`,
 		`DELETE FROM placement WHERE window_id IN (` + wins + `)`,
@@ -851,7 +1011,8 @@ type Bound struct {
 }
 
 // Bind gives stored windows their fresh ids and marks dirty each with a
-// placement in the arrangement, unless its record is marked not standard.
+// placement in the arrangement, unless its record is marked not standard. A
+// window bound is no longer expected.
 func (s *Store) Bind(arr int64, session, at time.Time, cause string, bound []Bound) error {
 	if len(bound) == 0 {
 		return nil
@@ -869,6 +1030,9 @@ func (s *Store) Bind(arr int64, session, at time.Time, cause string, bound []Bou
 	for _, b := range bound {
 		if _, err := tx.Exec(`INSERT OR REPLACE INTO binding(window_id, session, wid) VALUES (?, ?, ?)`,
 			b.Window, session.Unix(), b.Seen.Binding); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM expected_window WHERE window_id = ?`, b.Window); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE window SET title = ?1 WHERE id = ?2 AND ?1 <> ''`, b.Seen.Title, b.Window); err != nil {
@@ -1229,7 +1393,7 @@ func (s *Store) Prune(cutoff, session time.Time, keep int) (int, error) {
 		WHERE r.first_seen < ?1 AND COALESCE(r.last, 0) < ?3 AND r.rank > ?4
 		  AND NOT EXISTS (SELECT 1 FROM binding b WHERE b.window_id = r.id AND b.session = ?2)`
 	for _, q := range []string{
-		`DELETE FROM quit_window WHERE window_id IN (` + gone + `)`,
+		`DELETE FROM expected_window WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM dirty WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM event WHERE window_id IN (` + gone + `)`,
 		`DELETE FROM placement WHERE window_id IN (` + gone + `)`,

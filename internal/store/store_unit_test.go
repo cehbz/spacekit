@@ -429,139 +429,136 @@ func TestOpeningACurrentStoreAgainRecreatesNothing(t *testing.T) {
 	}
 }
 
-// quitSetup records windows 1 and 2 of one app bound in session, and returns
+// twoWindows records windows 1 and 2 of one app bound in session, and returns
 // the app, the arrangement and their records.
-func quitSetup(t *testing.T, s *Store) (arrangement.App, int64, []arrangement.Recorded) {
+func twoWindows(t *testing.T, s *Store) (arrangement.App, int64, []arrangement.Recorded) {
 	t.Helper()
 	arr := arrangementWith(t, s, "D1", "S1")
 	a := arrangement.App{Bundle: "com.example", Name: "Example"}
 	return a, arr, []arrangement.Recorded{adoptNew(t, s, arr, 1, "S1", full), adoptNew(t, s, arr, 2, "S1", half)}
 }
 
-// A quit that ended no window of the app leaves the app's earlier quit.
-func TestAQuitThatEndedNoWindowOfTheAppLeavesTheEarlierQuit(t *testing.T) {
-	s := open(t)
-	a, _, rs := quitSetup(t, s)
-	if n, err := s.RecordQuit(a, session, t0, []uint32{1}); err != nil || n != 1 {
-		t.Fatalf("RecordQuit = %d, %v; want 1", n, err)
-	}
-	if n, err := s.RecordQuit(a, session, t0.Add(time.Minute), []uint32{99}); err != nil || n != 0 {
-		t.Fatalf("RecordQuit of an unbound id = %d, %v; want 0", n, err)
-	}
-	if err := s.Relaunched(a, session, t0.Add(2*time.Minute)); err != nil {
+// expect launches a at at in session and returns the windows expected then.
+func expect(t *testing.T, s *Store, a arrangement.App, session, at time.Time) map[int64]bool {
+	t.Helper()
+	if err := s.Launch(a, session, at); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.QuitWithRelaunchedSince(session, t0)
-	if err != nil || !reflect.DeepEqual(got, map[int64]bool{rs[0].Window: true}) {
-		t.Fatalf("QuitWithRelaunchedSince = %v, %v; want only window %d", got, err, rs[0].Window)
+	got, err := s.Expected(session, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func end(t *testing.T, s *Store, wid uint32, at time.Time) {
+	t.Helper()
+	if err := s.End(session, wid, at); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// An app quits only with its own windows: another app's window whose id the
-// quit also names stays out.
-func TestAnAppQuitsOnlyWithItsOwnWindows(t *testing.T) {
-	s := open(t)
-	a, arr, rs := quitSetup(t, s)
-	other := seen(3, "S1", full)
-	other.Bundle, other.Name = "com.other", "Other"
-	if err := s.Record(arrangement.Change{Arr: arr, Session: session, At: t0, Cause: "look", Windows: []arrangement.Decision{{Kind: arrangement.Adopt, Seen: other}}}); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := s.RecordQuit(a, session, t0, []uint32{1, 3}); err != nil || n != 1 {
-		t.Fatalf("RecordQuit = %d, %v; want 1", n, err)
-	}
-	if err := s.Relaunched(a, session, t0.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.QuitWithRelaunchedSince(session, t0)
-	if err != nil || !reflect.DeepEqual(got, map[int64]bool{rs[0].Window: true}) {
-		t.Fatalf("QuitWithRelaunchedSince = %v, %v; want only window %d", got, err, rs[0].Window)
-	}
-}
-
-// A second launch leaves the first relaunch time.
-func TestASecondLaunchLeavesTheFirstRelaunchTime(t *testing.T) {
-	s := open(t)
-	a, _, rs := quitSetup(t, s)
-	if _, err := s.RecordQuit(a, session, t0, []uint32{1, 2}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Relaunched(a, session, t0.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Relaunched(a, session, t0.Add(10*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.QuitWithRelaunchedSince(session, t0.Add(time.Minute))
-	if err != nil || len(got) != 2 || !got[rs[0].Window] || !got[rs[1].Window] {
-		t.Fatalf("since the first launch = %v, %v; want both windows", got, err)
-	}
-	if got, err := s.QuitWithRelaunchedSince(session, t0.Add(2*time.Minute)); err != nil || len(got) != 0 {
-		t.Fatalf("since after the first launch = %v, %v; want none", got, err)
-	}
-}
-
-// A launch in another login session, or before the quit, is not the relaunch.
-func TestOnlyALaterLaunchInTheQuitsSessionIsTheRelaunch(t *testing.T) {
-	s := open(t)
-	a, _, _ := quitSetup(t, s)
-	if _, err := s.RecordQuit(a, session, t0, []uint32{1}); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		session, at time.Time
-	}{{session.Add(time.Hour), t0.Add(time.Minute)}, {session, t0.Add(-time.Minute)}} {
-		if err := s.Relaunched(a, c.session, c.at); err != nil {
-			t.Fatal(err)
+// Windows that ended exactly 2 s apart count as open together, and a
+// millisecond more parts them.
+func TestTheWindowsLastOpenEndedWithinTwoSecondsOfTheNext(t *testing.T) {
+	for gap, want := range map[time.Duration]int{endGap: 2, endGap + time.Millisecond: 1} {
+		s := open(t)
+		a, _, _ := twoWindows(t, s)
+		end(t, s, 1, t0.Add(time.Minute))
+		end(t, s, 2, t0.Add(time.Minute+gap))
+		if got := expect(t, s, a, session, t0.Add(time.Hour)); len(got) != want {
+			t.Errorf("ends %v apart: expected %v, want %d window(s)", gap, got, want)
 		}
 	}
-	if got, err := s.QuitWithRelaunchedSince(session, t0.Add(-time.Hour)); err != nil || len(got) != 0 {
-		t.Fatalf("QuitWithRelaunchedSince = %v, %v; want none", got, err)
-	}
-	if err := s.Relaunched(a, session, t0.Add(2*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.QuitWithRelaunchedSince(session, t0.Add(-time.Hour)); err != nil || len(got) != 1 {
-		t.Fatalf("after a later launch in the session = %v, %v; want the window", got, err)
+}
+
+// An end recorded twice keeps its first time.
+func TestAnEndAlreadyRecordedStands(t *testing.T) {
+	s := open(t)
+	twoWindows(t, s)
+	end(t, s, 1, t0.Add(time.Minute))
+	end(t, s, 1, t0.Add(time.Hour))
+	if n := count(t, s, `SELECT ended FROM binding WHERE wid = 1`); int64(n) != t0.Add(time.Minute).UnixMilli() {
+		t.Fatalf("ended = %d, want the first end %d", n, t0.Add(time.Minute).UnixMilli())
 	}
 }
 
-// Prune deletes a window the app quit with in an earlier session, and the quit
-// row that held it.
-func TestPruneDeletesAWindowAnAppQuitWithInAnEarlierSession(t *testing.T) {
+// EndUnlisted ends the open bindings of its session whose ids are gone, and
+// leaves the listed ones open.
+func TestEndUnlistedEndsOnlyTheIdsGone(t *testing.T) {
 	s := open(t)
-	a, _, rs := quitSetup(t, s)
-	if _, err := s.RecordQuit(a, session, t0, []uint32{1}); err != nil {
+	twoWindows(t, s)
+	if err := s.EndUnlisted(session, map[uint32]bool{2: true}, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	later := session.Add(24 * time.Hour)
-	if _, err := s.Prune(t0.Add(48*time.Hour), later, 0); err != nil {
-		t.Fatalf("prune: %v", err)
+	if n := count(t, s, `SELECT COUNT(*) FROM binding WHERE wid = 1 AND ended = ?`, t0.Add(time.Minute).UnixMilli()); n != 1 {
+		t.Error("window 1, gone, has no end")
 	}
-	if n := count(t, s, `SELECT COUNT(*) FROM window WHERE id = ?`, rs[0].Window); n != 0 {
-		t.Fatalf("window %d survived the prune", rs[0].Window)
-	}
-	if n := count(t, s, `SELECT COUNT(*) FROM quit_window`); n != 0 {
-		t.Fatalf("%d quit_window row(s) survived the prune", n)
+	if n := count(t, s, `SELECT COUNT(*) FROM binding WHERE wid = 2 AND ended IS NULL`); n != 1 {
+		t.Error("window 2, listed, ended")
 	}
 }
 
-// DeleteAppRecords deletes the windows its app quit with.
-func TestDeleteAppRecordsDeletesTheWindowsTheAppQuitWith(t *testing.T) {
+// The process already recorded as the latest launch, or an older one, seen
+// again changes nothing: its windows ended since are not expected.
+func TestALaunchNoLaterThanTheLatestChangesNothing(t *testing.T) {
 	s := open(t)
-	a, _, rs := quitSetup(t, s)
-	if _, err := s.RecordQuit(a, session, t0, []uint32{1}); err != nil {
-		t.Fatal(err)
+	a, _, _ := twoWindows(t, s)
+	launch := t0.Add(time.Minute)
+	if got := expect(t, s, a, session, launch); len(got) != 0 {
+		t.Fatalf("launched with its windows open: expected %v, want none", got)
 	}
-	n, err := s.DeleteAppRecords(a)
-	if err != nil || n != 2 {
-		t.Fatalf("DeleteAppRecords = %d, %v; want 2 windows", n, err)
+	end(t, s, 1, t0.Add(2*time.Minute))
+	end(t, s, 2, t0.Add(2*time.Minute))
+	for _, at := range []time.Time{launch, t0} {
+		if err := s.Launch(a, session, at); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Expected(session, t0.Add(3*time.Minute)); err != nil || len(got) != 0 {
+			t.Fatalf("Expected = %v, %v; want none", got, err)
+		}
 	}
-	if c := count(t, s, `SELECT COUNT(*) FROM window WHERE id = ?`, rs[0].Window); c != 0 {
-		t.Fatalf("window %d survived", rs[0].Window)
+}
+
+// A window is expected up to PresentWithin after the launch, inclusive.
+func TestAWindowIsExpectedThroughPresentWithin(t *testing.T) {
+	s := open(t)
+	a, _, _ := twoWindows(t, s)
+	end(t, s, 1, t0.Add(time.Minute))
+	end(t, s, 2, t0.Add(time.Minute))
+	launch := t0.Add(time.Hour)
+	expect(t, s, a, session, launch)
+	for at, want := range map[time.Duration]int{PresentWithin: 2, PresentWithin + time.Millisecond: 0} {
+		if got, err := s.Expected(session, launch.Add(at)); err != nil || len(got) != want {
+			t.Errorf("%v after the launch: Expected = %v, %v; want %d", at, got, err, want)
+		}
 	}
-	if c := count(t, s, `SELECT COUNT(*) FROM quit_window`); c != 0 {
-		t.Fatalf("%d quit_window row(s) survived", c)
+}
+
+// Pruning a window, or deleting its app's records, deletes its expectation.
+func TestDeletingAWindowDeletesItsExpectation(t *testing.T) {
+	for name, del := range map[string]func(*Store, arrangement.App) error{
+		"prune": func(s *Store, _ arrangement.App) error {
+			_, err := s.Prune(t0.Add(48*time.Hour), session.Add(24*time.Hour), 0)
+			return err
+		},
+		"delete": func(s *Store, a arrangement.App) error { _, err := s.DeleteAppRecords(a); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			a, _, _ := twoWindows(t, s)
+			end(t, s, 1, t0)
+			end(t, s, 2, t0)
+			if got := expect(t, s, a, session, t0.Add(time.Minute)); len(got) != 2 {
+				t.Fatalf("expected %v, want both windows", got)
+			}
+			if err := del(s, a); err != nil {
+				t.Fatal(err)
+			}
+			if n := count(t, s, `SELECT (SELECT COUNT(*) FROM window) + (SELECT COUNT(*) FROM expected_window)`); n != 0 {
+				t.Fatalf("%d window or expectation row(s) survived", n)
+			}
+		})
 	}
 }
 
