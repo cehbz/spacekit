@@ -80,6 +80,13 @@ func quitB(b *bus.Bus, clock *testClock, pid int, gap time.Duration, wids ...uin
 	b.Publish(event.AppTerminated{Stamp: stampAt(clock, 0), RunningApp: running(appB, pid)})
 }
 
+// closeAfterEnds stops the model on b once it has taken the ends published
+// before.
+func closeAfterEnds(b *bus.Bus) {
+	time.Sleep(100 * time.Millisecond)
+	b.Close()
+}
+
 // launchAt publishes B's launch as pid.
 func launchAt(b *bus.Bus, clock *testClock, pid int) {
 	at := stampAt(clock, 0)
@@ -241,8 +248,7 @@ func TestAnAppsFirstLaunchInANewLoginExpectsTheWindowsItLastHadOpen(t *testing.T
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
 	quitB(b1, clock, 11, 30*time.Millisecond, 2)
-	time.Sleep(100 * time.Millisecond) // the model takes the quit before it stops
-	b1.Close()
+	closeAfterEnds(b1)
 
 	day8 := time.Date(2026, 11, 8, 7, 0, 0, 0, time.UTC)
 	clock8 := &testClock{at: day8.Add(time.Minute)}
@@ -270,8 +276,7 @@ func TestTheWindowsAnAppLastHadOpenOutlastAnAgentRestartBeforeTheRelaunch(t *tes
 	clock := &testClock{at: day7.Add(time.Minute)}
 	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
 	quitB(b1, clock, 11, 30*time.Millisecond, 2)
-	time.Sleep(100 * time.Millisecond) // the model takes the quit before it stops
-	b1.Close()
+	closeAfterEnds(b1)
 
 	clock.advance(3 * time.Second)
 	b, out := restartModelAt(t, st, 7, defaultConfig(), clock.now)
@@ -419,8 +424,7 @@ func TestAnAppsLastWindowClosedWhileTheAppRanOnIsBoundAtTheNextLogin(t *testing.
 	b1.Publish(event.WindowDestroyed{Stamp: stampAt(clock, 0), Window: 2})
 	clock.advance(2 * time.Hour)
 	b1.Publish(event.AppTerminated{Stamp: stampAt(clock, 0), RunningApp: running(appB, 11)})
-	time.Sleep(100 * time.Millisecond) // the model takes the ends before it stops
-	b1.Close()
+	closeAfterEnds(b1)
 
 	day8 := day7.AddDate(0, 0, 1)
 	b, out := restartModelAt(t, st, 8, defaultConfig(), (&testClock{at: day8.Add(time.Minute)}).now)
@@ -573,5 +577,91 @@ func TestALaunchWhileAWindowOfTheAppIsOpenExpectsNone(t *testing.T) {
 	}
 	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
 		t.Fatalf("window 13: %v, want adopted where it is", ks)
+	}
+}
+
+// The 5 minutes run from the login's first reconciliation when that is later
+// than the launch: B launches with the login, the agent first reconciles ten
+// minutes on, and window 2 is still expected.
+func TestAWindowIsStillExpectedWhenTheLoginsFirstReconciliationComesLate(t *testing.T) {
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
+	quitB(b1, clock, 11, 30*time.Millisecond, 2)
+	closeAfterEnds(b1)
+
+	day8 := day7.AddDate(0, 0, 1)
+	b, out := restartModelAt(t, st, 8, defaultConfig(), (&testClock{at: day8.Add(10 * time.Minute)}).now)
+	b.Publish(current(launchedAt(withB(21, 100, layout.LiveWindow{ID: 12, Title: "host.local", Frame: bTwo}), day8.Add(30*time.Second))))
+	reconcileOf(t, out, 12)
+	if got := mustWindow(t, st, day8, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", got, recs[2])
+	}
+}
+
+// A window that never came back at one login is not expected at the next: of
+// B's two windows only 3 returned on day 8, so on day 9 a window at window
+// 2's frame is a new window, adopted where it is.
+func TestAWindowThatDidNotComeBackAtOneLoginIsNotExpectedAtTheNext(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b1, _, recs := bLogin(t, st, clock,
+		layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo}, layout.LiveWindow{ID: 3, Title: "debug", Frame: bThree})
+	quitB(b1, clock, 11, 30*time.Millisecond, 2, 3)
+	closeAfterEnds(b1)
+
+	day8 := day7.AddDate(0, 0, 1)
+	clock8 := &testClock{at: day8.Add(time.Minute)}
+	b2, out2 := restartModelAt(t, st, 8, defaultConfig(), clock8.now)
+	b2.Publish(current(launchedAt(withB(21, 200, layout.LiveWindow{ID: 13, Title: "debug", Frame: bThree}), day8.Add(30*time.Second))))
+	reconcileOf(t, out2, 13)
+	if got := mustWindow(t, st, day8, 13); got != recs[3] {
+		t.Fatalf("window 13 bound to record %d, want window 3's record %d", got, recs[3])
+	}
+	clock8.advance(time.Hour)
+	quitB(b2, clock8, 21, 30*time.Millisecond, 13)
+	closeAfterEnds(b2)
+
+	day9 := day7.AddDate(0, 0, 2)
+	clock9 := &testClock{at: day9.Add(time.Minute)}
+	b, out := restartModelAt(t, st, 9, defaultConfig(), clock9.now)
+	b.Publish(current(testPicture()))
+	decisionsOf(t, out, 1) // A's window 1
+	clock9.advance(time.Minute)
+	launchAt(b, clock9, 31)
+	clock9.advance(time.Second)
+	backOnS1(b, 31, layout.LiveWindow{ID: 22, Frame: bTwo})
+	ds, _ := reconcileOf(t, out, 22)
+	if got := mustWindow(t, st, day9, 22); got == recs[2] {
+		t.Fatalf("window 22 bound to window 2's record %d, last expected at the login before; want a new window", got)
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Adopt {
+		t.Fatalf("window 22: %v, want adopted where it is", ks)
+	}
+}
+
+// An app that launches as the agent starts gets its windows back: window 2
+// closed while the agent was down, and B's launch is reported before the
+// agent's first reconciliation.
+func TestAnAppLaunchedAsTheAgentStartsGetsItsWindowsBack(t *testing.T) {
+	pending(t)
+	st := tempStore(t)
+	clock := &testClock{at: day7.Add(time.Minute)}
+	b1, _, recs := bLogin(t, st, clock, layout.LiveWindow{ID: 2, Title: "survey", Frame: bTwo})
+	b1.Close()
+
+	clock.advance(time.Minute)
+	b, out := restartModelAt(t, st, 7, defaultConfig(), clock.now)
+	launchAt(b, clock, 21)
+	b.Publish(current(holding(testPicture(), arrangement.AppSeen{RunningApp: arrangement.RunningApp{App: appB, PID: 21, Launched: clock.now()}})))
+	clock.advance(time.Second)
+	backOnS1(b, 21, layout.LiveWindow{ID: 12, Frame: bTwo})
+	ds, _ := reconcileOf(t, out, 12)
+	if got := boundTo(t, st, 12); got != recs[2] {
+		t.Fatalf("window 12 bound to record %d, want window 2's record %d", got, recs[2])
+	}
+	if ks := kindsOf(ds); len(ks) != 1 || ks[0] != arrangement.Restore {
+		t.Fatalf("window 12: %v, want restored", ks)
 	}
 }
